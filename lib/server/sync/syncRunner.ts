@@ -156,24 +156,25 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual', optio
         results.push({
           sourceKey: 't212:riscontro',
           label: 'Trading 212 — riscontro',
-          status: check.agrees ? 'unchanged' : 'error',
+          status: check.agrees ? 'info' : 'error',
           detail: check.agrees
             ? `Somma delle posizioni ${formatAmount(check.sum, read.accountCurrency)} = valore investito dichiarato dal broker.`
             : `Somma delle posizioni ${formatAmount(check.sum, read.accountCurrency)}, ma il broker dichiara ${formatAmount(check.reported, read.accountCurrency)}: controlla.`,
         });
       }
-      // What the broker declares the whole account is worth, against cash + investments: a gap is
-      // money it counts outside the cash the read carries (the card?) — shown, never written.
+      // What the broker declares the whole account is worth, against cash + investments: the gap is
+      // the card plus a price drift between the two figures — shown, never written (the owner keeps
+      // the card by hand).
       const total = t212TotalCheck(read.totalValue, read.cash, read.investmentsValue);
       if (total) {
         results.push({
           sourceKey: 't212:totale',
           label: 'Trading 212 — totale dichiarato',
-          status: 'unchanged',
+          status: 'info',
           detail:
             Math.abs(total.gap) < 0.01
               ? `Totale dichiarato ${formatAmount(total.declared, read.accountCurrency)} = liquidità + investimenti.`
-              : `Totale dichiarato ${formatAmount(total.declared, read.accountCurrency)}; liquidità + investimenti ${formatAmount(total.ours, read.accountCurrency)}; differenza ${formatAmount(total.gap, read.accountCurrency)}, non compresa nella liquidità letta.`,
+              : `Totale dichiarato ${formatAmount(total.declared, read.accountCurrency)}; liquidità + investimenti ${formatAmount(total.ours, read.accountCurrency)}; differenza ${formatAmount(total.gap, read.accountCurrency)} (la carta, più lo scarto tra i prezzi delle due cifre): non scritta.`,
         });
       }
     } catch (error) {
@@ -188,7 +189,7 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual', optio
       results.push({
         sourceKey: 'etoro:cambio',
         label: 'eToro — cambio',
-        status: 'unchanged',
+        status: 'info',
         detail:
           `Valori in euro al cambio EUR/USD di eToro, ${eurUsd.toLocaleString('it-IT', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}; i costi al cambio del giorno d’apertura` +
           (costAtTodayRate > 0 ? ` (${costAtTodayRate} ${costAtTodayRate === 1 ? 'apertura' : 'aperture'} fuori dallo storico: al cambio di oggi).` : '.'),

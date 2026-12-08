@@ -270,7 +270,7 @@ describe('runSync — brokers', () => {
     t212Total = 720;
     report = await runSync('owner', 'manual');
     const row = report.results.find((r) => r.sourceKey === 't212:totale');
-    expect(row?.status).toBe('unchanged');
+    expect(row?.status).toBe('info');
     expect(row?.detail).toMatch(/differenza 20,00 EUR/);
     expect(update).not.toHaveBeenCalled();
   });
@@ -279,7 +279,7 @@ describe('runSync — brokers', () => {
     t212 = async () => [{ ...position(10), currentPrice: 60 }];
     t212Invested = 600;
     let report = await runSync('owner', 'manual');
-    expect(report.results.find((r) => r.sourceKey === 't212:riscontro')?.status).toBe('unchanged');
+    expect(report.results.find((r) => r.sourceKey === 't212:riscontro')?.status).toBe('info');
 
     t212Invested = 700;
     report = await runSync('owner', 'manual');

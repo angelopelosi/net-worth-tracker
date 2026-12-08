@@ -493,8 +493,9 @@ export function t212Reconciliation(
 
 /**
  * Trading 212's declared `totalValue` against its own cash and investments of the same summary call.
- * A gap is money the broker counts that the read does not carry as cash (2026-12-08: the owner's
- * Trading 212 card balance, to be confirmed): reported, never written, until its meaning is known.
+ * A gap is money the broker counts outside the Invest cash — the Trading 212 card — plus the drift
+ * between the prices behind the two figures: 2026-12-08, a gap of 18,44 € with the card at 19,69 €.
+ * Not a card balance, so shown and never written: the owner keeps the card by hand.
  */
 export function t212TotalCheck(
   totalValue: number | undefined,
