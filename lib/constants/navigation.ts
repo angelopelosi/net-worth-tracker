@@ -10,6 +10,7 @@ import {
   Flame,
   PiggyBank,
   Bot,
+  Link2,
 } from 'lucide-react';
 
 export type NavItem = {
@@ -49,6 +50,17 @@ export const assistantNavItem: NavItem = {
   name: 'Assistente AI',
   href: '/dashboard/assistant',
   icon: Bot,
+};
+
+// «Collegamenti» (2026-12-08): the bank and broker synchronisation. An account-level page like
+// Impostazioni, reached from the same account menus and the tablet rail. Deliberately NOT in
+// `secondaryHrefs`: that list is held equal to the perf benchmark and the first-screen census
+// (`perfRoutes.test.ts`, `mobileSurfaces.test.ts`), which this utility page does not join — the
+// only cost is that the phone's «Altro» is not lit while it is open.
+export const collegamentiNavItem: NavItem = {
+  name: 'Collegamenti',
+  href: '/dashboard/collegamenti',
+  icon: Link2,
 };
 
 // All secondary hrefs — used by BottomNavigation to determine "Altro" active state.

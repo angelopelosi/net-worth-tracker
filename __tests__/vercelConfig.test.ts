@@ -56,12 +56,15 @@ describe('vercel.json', () => {
    * spending review an hour after them (2026-11-29): one cron per email family, each in its own hour.
    * Seen red with the fourth entry removed from `vercel.json`.
    */
-  it('keeps the four crons, the emails an hour after the snapshots, the spending review an hour after them', () => {
+  it('keeps the five crons: the sync before the snapshots, the emails an hour after them, the spending review an hour after those', () => {
     expect(config.crons).toEqual([
       { path: '/api/cron/monthly-snapshot', schedule: '0 18 * * *' },
       { path: '/api/cron/daily-dividend-processing', schedule: '0 18 * * *' },
       { path: '/api/cron/periodic-emails', schedule: '0 19 * * *' },
       { path: '/api/cron/spending-review', schedule: '0 20 * * *' },
+      // «Collegamenti» (2026-12-08): the bank and broker sync an hour BEFORE the snapshot, so the
+      // evening snapshot records the balances read that day.
+      { path: '/api/cron/sync-accounts', schedule: '0 17 * * *' },
     ]);
   });
 
@@ -70,7 +73,7 @@ describe('vercel.json', () => {
    * at effort high takes minutes. Read from the SOURCE: importing a cron route drags its whole module
    * graph. Seen red with the line removed from any of the three routes.
    */
-  it.each(['monthly-snapshot', 'periodic-emails', 'spending-review'])('gives the %s cron 300 seconds', (route) => {
+  it.each(['monthly-snapshot', 'periodic-emails', 'spending-review', 'sync-accounts'])('gives the %s cron 300 seconds', (route) => {
     const source = readFileSync(path.resolve(__dirname, `../app/api/cron/${route}/route.ts`), 'utf8');
     expect(source).toContain('export const maxDuration = 300;');
   });

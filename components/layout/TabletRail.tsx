@@ -11,6 +11,7 @@ import {
   analysisNav,
   planningNav,
   assistantNavItem,
+  collegamentiNavItem,
   type NavItem,
 } from '@/lib/constants/navigation';
 
@@ -76,7 +77,7 @@ export function TabletRail() {
         {showAssistant && <RailLinks items={[assistantNavItem]} pathname={pathname} />}
       </ul>
       <ul className="mt-auto flex flex-col items-center gap-1">
-        <RailLinks items={[{ name: 'Impostazioni', href: '/dashboard/settings', icon: Settings }]} pathname={pathname} />
+        <RailLinks items={[collegamentiNavItem, { name: 'Impostazioni', href: '/dashboard/settings', icon: Settings }]} pathname={pathname} />
         <li>
           <button type="button" onClick={toggleSidebar} aria-label="Account e preferenze" className={RAIL_TARGET_CLASS}>
             <Menu aria-hidden="true" />
