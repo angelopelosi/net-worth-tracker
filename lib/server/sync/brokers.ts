@@ -2,12 +2,17 @@ import 'server-only';
 import { randomUUID } from 'crypto';
 import type { ExternalItem } from '@/types/sync';
 import {
-  aggregateEtoroPositions,
+  etoroCashInEur,
+  etoroHoldingsInEur,
   etoroPositionKey,
+  etoroTypeName,
+  eurUsdMid,
   normalizeCurrencyCode,
   t212CashOf,
   t212PositionToItem,
+  type EtoroCandle,
   type EtoroPosition,
+  type EtoroRate,
   type T212PositionPayload,
 } from '@/lib/utils/syncPlan';
 
@@ -19,8 +24,11 @@ import {
  *   catalogue `GET /equity/metadata/instruments` (1 req / 50 s) only to type new instruments.
  *   Every value is the broker's own, in the account currency: no price or rate from elsewhere.
  * eToro — https://api-portal.etoro.com — `x-api-key` + `x-user-key` + a fresh `x-request-id`.
- *   `GET /trading/info/portfolio` (credit in USD, one row per opening) and
- *   `GET /market-data/instruments?instrumentIds=…` for the names.
+ *   `GET /trading/info/portfolio` (credit in USD, one row per opening), `GET /market-data/search`
+ *   for eToro's own EUR/USD instrument, `GET /market-data/instruments/rates` (its quote and the
+ *   holdings'), the EUR/USD daily candles (the openings' rates) and
+ *   `GET /market-data/instruments?instrumentIds=…` for names, symbols and types. Every euro figure
+ *   is converted at eToro's own EUR/USD: no rate from elsewhere.
  *
  * The keys are the deployment's secrets, never a Firestore field: one deployment, one owner
  * (SYNC_OWNER_UID). Create them READ-ONLY at the broker.
@@ -131,7 +139,7 @@ function etoroHeaders(): HeadersInit {
 }
 
 interface EtoroPortfolio {
-  clientPortfolio?: { credit?: number; positions?: EtoroPosition[] };
+  clientPortfolio?: { credit?: number; positions?: Array<Partial<EtoroPosition> & { instrumentId?: number }> };
 }
 
 interface EtoroInstrument {
@@ -139,56 +147,139 @@ interface EtoroInstrument {
   instrumentId?: number;
   instrumentDisplayName?: string;
   symbolFull?: string;
+  instrumentTypeID?: number;
 }
 
-/** The instruments' display data; the wrapper key is read defensively (an array, or the first array inside). */
-async function etoroInstrumentNames(ids: number[]): Promise<Map<number, string>> {
-  const names = new Map<number, string>();
-  if (ids.length === 0) return names;
+interface EtoroInstrumentMeta {
+  name?: string;
+  symbol?: string;
+  type?: string;
+}
+
+/** The array a body carries: itself, or the first array among its values (eToro wraps its lists). */
+function arrayIn(body: unknown): unknown[] {
+  if (Array.isArray(body)) return body;
+  if (body && typeof body === 'object') return (Object.values(body as Record<string, unknown>).find(Array.isArray) as unknown[] | undefined) ?? [];
+  return [];
+}
+
+async function etoroGet<T>(path: string): Promise<T> {
+  return readJson<T>(await fetch(`${ETORO_BASE}${path}`, { headers: etoroHeaders(), cache: 'no-store' }), 'eToro');
+}
+
+/** Names, symbols and types. A courtesy: an instrument without them is still labelled by its id. */
+async function etoroInstrumentMeta(ids: number[]): Promise<Map<number, EtoroInstrumentMeta>> {
+  const meta = new Map<number, EtoroInstrumentMeta>();
+  if (ids.length === 0) return meta;
   try {
-    const query = new URLSearchParams({ instrumentIds: ids.join(',') });
-    const body = await readJson<unknown>(await fetch(`${ETORO_BASE}/market-data/instruments?${query}`, { headers: etoroHeaders(), cache: 'no-store' }), 'eToro');
-    const list = Array.isArray(body) ? body : Object.values(body as Record<string, unknown>).find(Array.isArray) ?? [];
-    for (const raw of list as EtoroInstrument[]) {
+    const body = await etoroGet<unknown>(`/market-data/instruments?${new URLSearchParams({ instrumentIds: ids.join(',') })}`);
+    for (const raw of arrayIn(body) as EtoroInstrument[]) {
       const id = raw.instrumentID ?? raw.instrumentId;
       if (id === undefined) continue;
-      const label = [raw.instrumentDisplayName, raw.symbolFull ? `(${raw.symbolFull})` : ''].filter(Boolean).join(' ');
-      if (label) names.set(id, label);
+      meta.set(id, { name: raw.instrumentDisplayName?.trim() || undefined, symbol: raw.symbolFull?.trim() || undefined, type: etoroTypeName(raw.instrumentTypeID) });
     }
   } catch (error) {
-    // Names are a courtesy: an instrument without one is still labelled by its id.
-    console.warn('[sync/etoro] instrument names unavailable', error);
+    console.warn('[sync/etoro] instrument data unavailable', error);
   }
-  return names;
+  return meta;
+}
+
+/** eToro's own EUR/USD instrument, found by its symbol (never assumed). */
+async function etoroEurUsdId(): Promise<number> {
+  const query = new URLSearchParams({ internalSymbolFull: 'EURUSD', fields: 'instrumentId,internalSymbolFull' });
+  const body = await etoroGet<unknown>(`/market-data/search?${query}`);
+  const found = (arrayIn(body) as Array<{ instrumentId?: number; internalSymbolFull?: string }>).find(
+    (item) => item.internalSymbolFull?.toUpperCase() === 'EURUSD' && typeof item.instrumentId === 'number'
+  );
+  if (!found?.instrumentId) throw new BrokerError('eToro: cambio EUR/USD non trovato tra gli strumenti di eToro, nessuna conversione');
+  return found.instrumentId;
+}
+
+async function etoroRates(ids: number[]): Promise<Map<number, EtoroRate>> {
+  const rates = new Map<number, EtoroRate>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const body = await etoroGet<unknown>(`/market-data/instruments/rates?${new URLSearchParams({ instrumentIds: chunk.join(',') })}`);
+    for (const raw of arrayIn(body) as Array<EtoroRate & { instrumentId?: number }>) {
+      const id = raw.instrumentID ?? raw.instrumentId;
+      if (typeof id === 'number') rates.set(id, { ...raw, instrumentID: id });
+    }
+  }
+  return rates;
+}
+
+/** The EUR/USD daily closes, newest first (eToro's maximum, about four years). */
+async function etoroDailyCloses(instrumentId: number): Promise<EtoroCandle[]> {
+  const body = await etoroGet<{ candles?: Array<{ candles?: EtoroCandle[] }> }>(`/market-data/instruments/${instrumentId}/history/candles/desc/OneDay/1000`);
+  return (body.candles ?? []).flatMap((group) => group.candles ?? []);
+}
+
+export interface EtoroRead {
+  items: ExternalItem[];
+  skippedLabels: string[];
+  /** eToro's EUR/USD (dollars per euro) the read converted at. */
+  eurUsd: number;
+  /** Openings whose cost was converted at today's rate, not their own day's. */
+  costAtTodayRate: number;
 }
 
 /**
- * eToro keeps the account (the credit) in USD, and an open rate in the instrument's own quote
- * currency, which the portfolio does not name. A position is therefore stored with currency `''`
- * (unknown) and the runner reads it in the bound asset's currency — the instrument's native one,
- * the same eToro quotes it in.
+ * eToro's credit and real holdings, in EURO at eToro's own EUR/USD: the credit and the values at
+ * today's quote, each opening's cost at its own day's close. Without eToro's EUR/USD the read FAILS
+ * (nothing written), never converted at a rate from elsewhere.
  */
-export async function readEtoro(): Promise<{ items: ExternalItem[]; skippedLabels: string[] }> {
-  const portfolio = await readJson<EtoroPortfolio>(await fetch(`${ETORO_BASE}/trading/info/portfolio`, { headers: etoroHeaders(), cache: 'no-store' }), 'eToro');
+export async function readEtoro(): Promise<EtoroRead> {
+  const portfolio = await etoroGet<EtoroPortfolio>('/trading/info/portfolio');
   const client = portfolio.clientPortfolio;
   if (!client || !Array.isArray(client.positions)) throw new BrokerError('eToro: portafoglio non valido');
+  const positions: EtoroPosition[] = client.positions.map((p) => ({
+    instrumentID: Number(p.instrumentID ?? p.instrumentId),
+    isBuy: p.isBuy !== false,
+    leverage: Number(p.leverage ?? 1),
+    units: Number(p.units ?? 0),
+    openRate: Number(p.openRate ?? 0),
+    openConversionRate: p.openConversionRate,
+    openDateTime: p.openDateTime,
+  }));
 
-  const { holdings, skipped } = aggregateEtoroPositions(client.positions);
-  const names = await etoroInstrumentNames([...holdings.map((h) => h.instrumentId), ...skipped]);
+  const heldIds = [...new Set(positions.filter((p) => p.isBuy && p.leverage === 1).map((p) => p.instrumentID))];
+  const eurUsdId = await etoroEurUsdId();
+  const rates = await etoroRates([eurUsdId, ...heldIds]);
+  const eurUsd = eurUsdMid(rates.get(eurUsdId));
+  if (!eurUsd) throw new BrokerError('eToro: quotazione EUR/USD non disponibile, nessuna conversione');
+  const history = heldIds.length > 0 ? await etoroDailyCloses(eurUsdId).catch(() => [] as EtoroCandle[]) : [];
+
+  const { holdings, skipped, costAtTodayRate } = etoroHoldingsInEur(positions, rates, eurUsd, history);
+  const meta = await etoroInstrumentMeta([...heldIds, ...skipped]);
+  const labelOf = (id: number) => {
+    const m = meta.get(id);
+    return m?.name ? `${m.name}${m.symbol ? ` (${m.symbol})` : ''}` : m?.symbol ?? `Strumento eToro ${id}`;
+  };
 
   const items: ExternalItem[] = [
-    { sourceKey: 'etoro:cash', provider: 'etoro', kind: 'cash', label: 'eToro — liquidità disponibile', currency: 'USD', amount: Math.round((client.credit ?? 0) * 100) / 100 },
+    {
+      sourceKey: 'etoro:cash',
+      provider: 'etoro',
+      kind: 'cash',
+      label: 'eToro — liquidità disponibile',
+      currency: 'EUR',
+      amount: etoroCashInEur(client.credit ?? 0, eurUsd),
+    },
   ];
   for (const h of holdings) {
     items.push({
       sourceKey: etoroPositionKey(h.instrumentId),
       provider: 'etoro',
       kind: 'position',
-      label: names.get(h.instrumentId) ?? `Strumento eToro ${h.instrumentId}`,
-      currency: '',
+      label: labelOf(h.instrumentId),
+      currency: 'EUR',
       amount: h.units,
-      averagePrice: h.averageOpenRate,
+      averagePrice: h.averageCostEur,
+      currentPrice: h.priceEur,
+      brokerTicker: meta.get(h.instrumentId)?.symbol,
+      brokerType: meta.get(h.instrumentId)?.type,
+      instrumentCurrency: h.usdQuoted ? 'USD' : undefined,
     });
   }
-  return { items, skippedLabels: skipped.map((id) => names.get(id) ?? `Strumento eToro ${id}`) };
+  return { items, skippedLabels: skipped.map(labelOf), eurUsd, costAtTodayRate };
 }

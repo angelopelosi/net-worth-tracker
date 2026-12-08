@@ -5,6 +5,11 @@ import {
   canBind,
   consentStatus,
   consentValidUntil,
+  etoroCashInEur,
+  etoroHoldingsInEur,
+  etoroTypeName,
+  eurUsdMid,
+  eurUsdOn,
   instrumentNameOf,
   instrumentTypeFor,
   isPendingAuthExpired,
@@ -337,5 +342,69 @@ describe('psuHeadersFor', () => {
 
   it('sends nothing without the owner’s address', () => {
     expect(psuHeadersFor([], { 'Psu-User-Agent': 'Browser di prova' })).toEqual({});
+  });
+});
+
+describe('eToro in euro, at eToro’s own EUR/USD', () => {
+  // Dollars per euro: 1.0 on Monday 2 March, 1.5 on Friday 6 March; 1.25 today. Invented and round.
+  const history = [
+    { fromDate: '2026-03-06T00:00:00Z', close: 1.5 },
+    { fromDate: '2026-03-02T00:00:00Z', close: 1 },
+  ];
+
+  it('reads the middle of eToro’s EUR/USD, or the one side it has', () => {
+    expect(eurUsdMid({ bid: 1.2, ask: 1.3 })).toBeCloseTo(1.25);
+    expect(eurUsdMid({ bid: 1.2 })).toBe(1.2);
+    expect(eurUsdMid({})).toBeUndefined();
+    expect(eurUsdMid(undefined)).toBeUndefined();
+  });
+
+  it('takes the close of the opening’s day, a weekend’s from Friday, nothing before the history', () => {
+    expect(eurUsdOn(history, new Date('2026-03-02T12:00:00Z'))).toBe(1);
+    expect(eurUsdOn(history, new Date('2026-03-07T12:00:00Z'))).toBe(1.5);
+    expect(eurUsdOn(history, new Date('2020-01-01T12:00:00Z'))).toBeUndefined();
+    expect(eurUsdOn(history, new Date('not a date'))).toBeUndefined();
+  });
+
+  it('costs each opening at its own day’s rate and values the holding at today’s', () => {
+    const rates = new Map([
+      [1001, { instrumentID: 1001, bid: 125, conversionRateBid: 1 }],
+      [2002, { instrumentID: 2002, bid: 25, conversionRateBid: 1.25 }],
+      [4004, { instrumentID: 4004, bid: 10, conversionRateBid: 1.1 }],
+    ]);
+    const { holdings, skipped, costAtTodayRate } = etoroHoldingsInEur(
+      [
+        // A dollar share bought twice: 200 USD at 1.0 and 300 USD at 1.5 → 400 EUR for 4 units.
+        { instrumentID: 1001, isBuy: true, leverage: 1, units: 2, openRate: 100, openConversionRate: 1, openDateTime: '2026-03-02T15:00:00Z' },
+        { instrumentID: 1001, isBuy: true, leverage: 1, units: 2, openRate: 150, openConversionRate: 1, openDateTime: '2026-03-07T10:00:00Z' },
+        // Quoted in another money, opened before the history: 240 USD at today's 1.25 → 192 EUR.
+        { instrumentID: 2002, isBuy: true, leverage: 1, units: 10, openRate: 20, openConversionRate: 1.2, openDateTime: '2020-01-01T10:00:00Z' },
+        { instrumentID: 3003, isBuy: false, leverage: 1, units: 1, openRate: 10 },
+        // No opening conversion, not a dollar instrument: the cost is unknown, never guessed.
+        { instrumentID: 4004, isBuy: true, leverage: 1, units: 5, openRate: 10, openDateTime: '2026-03-02T15:00:00Z' },
+      ],
+      rates,
+      1.25,
+      history
+    );
+    expect(holdings).toEqual([
+      { instrumentId: 1001, units: 4, averageCostEur: 100, priceEur: 100, usdQuoted: true },
+      { instrumentId: 2002, units: 10, averageCostEur: 19.2, priceEur: 25, usdQuoted: false },
+      { instrumentId: 4004, units: 5, averageCostEur: undefined, priceEur: 8.8, usdQuoted: false },
+    ]);
+    expect(skipped).toEqual([3003]);
+    expect(costAtTodayRate).toBe(1);
+  });
+
+  it('converts the dollar credit to the cent', () => {
+    expect(etoroCashInEur(1000, 1.25)).toBe(800);
+    expect(etoroCashInEur(100, 1.2)).toBe(83.33);
+  });
+
+  it('names the types the app has', () => {
+    expect(etoroTypeName(5)).toBe('STOCK');
+    expect(etoroTypeName(6)).toBe('ETF');
+    expect(etoroTypeName(10)).toBe('CRYPTO');
+    expect(etoroTypeName(1)).toBeUndefined();
   });
 });

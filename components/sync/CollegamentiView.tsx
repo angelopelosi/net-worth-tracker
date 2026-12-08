@@ -98,6 +98,7 @@ interface SourceRow {
   provider?: SyncProvider;
   /** Broker positions: the broker's instrument id and value per unit, for «Crea e abbina tutti». */
   brokerTicker?: string;
+  brokerType?: string;
   currentPrice?: number;
 }
 
@@ -143,29 +144,31 @@ interface BulkCreateResult {
 
 /**
  * «Crea e abbina tutti»: one instrument per unbound broker position, from the broker's data alone —
- * name, ISIN, its own ticker, the type from its catalogue (by name when the key may not read it), the
- * value per unit as a manual price — then ONE bulk binding. Module scope, not in a component: a loop
+ * name, ISIN, its own ticker, the type the read carries (eToro) or Trading 212's catalogue (by name
+ * when the key may not read it), the value per unit as a manual price — then ONE bulk binding. Module scope, not in a component: a loop
  * with try/catch the React Compiler would refuse inside one. A position whose creation fails is named
  * and left unbound; the others go on.
  */
 async function createAndBindAll(ownerId: string, rows: SourceRow[]): Promise<BulkCreateResult> {
-  const tickers = rows.map((r) => r.brokerTicker).filter((t): t is string => !!t);
+  const tickers = rows.filter((r) => r.provider === 'trading212').map((r) => r.brokerTicker).filter((t): t is string => !!t);
   let types: Record<string, string> = {};
-  let available = false;
-  try {
-    const query = new URLSearchParams({ userId: ownerId, tickers: tickers.join(',') });
-    const answer = await readJson<{ available: boolean; types: Record<string, string> }>(await authenticatedFetch(`/api/sync/trading212/instruments?${query}`));
-    types = answer.types;
-    available = answer.available;
-  } catch {
-    available = false;
+  let available = tickers.length === 0;
+  if (tickers.length > 0) {
+    try {
+      const query = new URLSearchParams({ userId: ownerId, tickers: tickers.join(',') });
+      const answer = await readJson<{ available: boolean; types: Record<string, string> }>(await authenticatedFetch(`/api/sync/trading212/instruments?${query}`));
+      types = answer.types;
+      available = answer.available;
+    } catch {
+      available = false;
+    }
   }
 
   const pairs: Array<{ sourceKey: string; assetId: string }> = [];
   const failed: string[] = [];
   for (const row of rows) {
     const name = instrumentNameOf(row.label, row.brokerTicker);
-    const type = instrumentTypeFor(row.brokerTicker ? types[row.brokerTicker] : undefined, name);
+    const type = instrumentTypeFor(row.brokerType ?? (row.brokerTicker ? types[row.brokerTicker] : undefined), name);
     try {
       const formData = brokerInstrumentFormData(
         { label: row.label, currency: row.currency ?? 'EUR', currentPrice: row.currentPrice, isin: row.isin, brokerTicker: row.brokerTicker },
@@ -302,17 +305,22 @@ export function CollegamentiView() {
       isin: item.isin,
       provider: item.provider,
       brokerTicker: item.brokerTicker,
+      brokerType: item.brokerType,
       currentPrice: item.currentPrice,
     });
   }
   const cashRows = rows.filter((r) => r.kind === 'cash');
   const positionRows = rows.filter((r) => r.kind === 'position');
   const boundAsset = new Map(state.bindings.map((b) => [b.sourceKey, b.assetId]));
-  // «Crea e abbina tutti»: the unbound Trading 212 positions whose ISIN no instrument holds yet (one
-  // that does is offered as «Abbina …» on its row, never duplicated).
+  // «Crea e abbina tutti»: the unbound broker positions valued in euro whose ISIN no instrument holds
+  // yet (one that does is offered as «Abbina …» on its row, never duplicated).
   const heldIsins = new Set(assets.map((a) => a.isin?.toUpperCase()).filter(Boolean));
   const creatable = positionRows.filter(
-    (r) => r.provider === 'trading212' && !boundAsset.has(r.sourceKey) && !(r.isin && heldIsins.has(r.isin.toUpperCase()))
+    (r) =>
+      (r.provider === 'trading212' || r.provider === 'etoro') &&
+      r.currency === 'EUR' &&
+      !boundAsset.has(r.sourceKey) &&
+      !(r.isin && heldIsins.has(r.isin.toUpperCase()))
   );
 
   return (

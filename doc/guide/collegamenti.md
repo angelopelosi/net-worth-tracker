@@ -15,7 +15,7 @@
 | --- | --- | --- | --- |
 | Bank accounts | Enable Banking (PSD2 AIS), restricted mode | the balance of each account the consent covers | the `quantity` of a `cash` asset |
 | Trading 212 | public API v0, key + secret (HTTP Basic) | `equity/account/summary` (cash, invested total), `equity/positions`; `equity/metadata/instruments` only for «Crea e abbina tutti» | cash → a `cash` asset; each position → a ledger instrument, and its price when the app does not price it |
-| eToro | public API v1, `x-api-key` + `x-user-key` | `trading/info/portfolio`, `market-data/instruments` | credit (USD) → a `cash` asset; each long unleveraged instrument → a ledger instrument |
+| eToro | public API v1, `x-api-key` + `x-user-key` | `trading/info/portfolio`; `market-data/search` (eToro's EUR/USD), `market-data/instruments/rates`, the EUR/USD daily candles, `market-data/instruments` | credit → a `cash` asset in euro; each long unleveraged instrument → a ledger instrument in euro, and its price when the app does not price it |
 
 PSD2 opens **payment accounts only**: Enable Banking never sees a securities account. Trade Republic's
 cash is reachable through it (amount, currency and date only: its API sends no description);
@@ -48,16 +48,27 @@ its securities, XTB, NAGA and any other broker without an API are entered by han
   cost = `totalCost` ÷ units, price = `currentValue` ÷ units, both already converted by the broker. A
   US share in a euro account arrives in euro; the row says «quotato in USD». Without `walletImpact`
   the item keeps the instrument's own money and prices, and a mismatch is refused.
+- **eToro in euro at eToro's own EUR/USD** (2026-12-08, the owner's choice). eToro keeps the account
+  in USD; the read finds eToro's EUR/USD instrument by its symbol (`market-data/search`,
+  `internalSymbolFull=EURUSD`, never an assumed id) and converts with ITS quote — the same API, no
+  outside source, as Trading 212 converts at its own. The credit and each holding's value
+  (bid × `conversionRateBid` → USD) at today's mid (`eurUsdMid`); each opening's cost (units ×
+  `openRate` × `openConversionRate`) at the EUR/USD close of its own day (`eurUsdOn`, a weekend's
+  from Friday), so the euro PMC keeps the exchange effect (`etoroHoldingsInEur`). An opening older
+  than eToro's thousand daily candles is costed at today's rate, and the report's «eToro — cambio»
+  row counts them. Without eToro's EUR/USD the read fails and nothing is written. The items are in
+  EUR, so they bind to EUR instruments only: a USD instrument would send the Registro to the ECB.
 - **Prices only where the app does not price.** `planPriceUpdate` writes the broker's value per unit
   on a bound instrument with `autoUpdatePrice: false`, in the same money only. One priced by the
   app's market job keeps its price: the sync never fights it.
 - **The broker's own cross-check.** Each Trading 212 read sums its positions' values and compares the
   sum with the summary's `investments.currentValue` (`t212Reconciliation`, within max(1 €, 0.1 %)):
   a row «Trading 212 — riscontro» in the report, an error when they disagree.
-- **«Crea e abbina tutti».** For the unbound Trading 212 positions whose ISIN no instrument holds, one
+- **«Crea e abbina tutti».** For the unbound Trading 212 and eToro positions in euro whose ISIN no instrument holds, one
   click (confirmed inline) creates each instrument from the broker's data alone
-  (`brokerInstrumentFormData`: its ticker, name, ISIN, empty, `autoUpdatePrice: false`, the type from
-  the catalogue or, when the key may not read it, from the name) and binds them all in one request
+  (`brokerInstrumentFormData`: its ticker, name, ISIN, empty, `autoUpdatePrice: false`; the type from
+  eToro's `instrumentTypeID`, from Trading 212's catalogue or, when the key may not read it, from the
+  name) and binds them all in one request
   (`POST /api/sync/bindings` with `bindings[]`, all or nothing). The next sync writes units, PMC and
   price. A position whose ISIN an instrument already holds keeps its «Abbina …», never duplicated
   (`isinContinuity` would refuse it anyway).
@@ -104,8 +115,9 @@ counts as unattended — past four a day the bank answers `HUB046`.
   a sale in Rendimenti. Record the sale by hand in the Registro if its gain matters there.
 - A position held at two brokers needs two instruments in Patrimonio (one per source).
 - eToro CFDs (leveraged or short) are listed as «escluso» and never written.
-- eToro's credit and positions are in USD, and nothing here converts them: a USD cash account is
-  refused, a USD instrument counts in the net worth only through the app's own valuation of it.
+- eToro's euro figures move with eToro's EUR/USD every run: a holding whose dollar price stood still
+  still changes its euro price. The cost does not move once written (the adjustment's PMC).
+- eToro positions held through a copy (`mirrors`) are not in `positions`: they are not read.
 - The PSU headers carry the IP Vercel sees first in `x-forwarded-for`; behind a VPN or a proxy it is
   that address the bank sees.
 - The «Altro» tab of the phone's bottom bar is not lit on this page (see Navigation above).
