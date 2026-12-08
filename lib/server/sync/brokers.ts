@@ -4,16 +4,20 @@ import type { ExternalItem } from '@/types/sync';
 import {
   aggregateEtoroPositions,
   etoroPositionKey,
+  normalizeCurrencyCode,
   t212CashOf,
-  t212PositionKey,
+  t212PositionToItem,
   type EtoroPosition,
+  type T212PositionPayload,
 } from '@/lib/utils/syncPlan';
 
 /**
  * The two brokers with an official read API, read into `ExternalItem`s.
  *
  * Trading 212 — https://docs.trading212.com/api — key + secret as HTTP Basic, live base URL.
- *   `GET /equity/account/summary` (1 req / 5 s) and `GET /equity/positions` (1 req / 1 s).
+ *   `GET /equity/account/summary` (1 req / 5 s) and `GET /equity/positions` (1 req / 1 s); the
+ *   catalogue `GET /equity/metadata/instruments` (1 req / 50 s) only to type new instruments.
+ *   Every value is the broker's own, in the account currency: no price or rate from elsewhere.
  * eToro — https://api-portal.etoro.com — `x-api-key` + `x-user-key` + a fresh `x-request-id`.
  *   `GET /trading/info/portfolio` (credit in USD, one row per opening) and
  *   `GET /market-data/instruments?instrumentIds=…` for the names.
@@ -58,40 +62,55 @@ function t212Headers(): HeadersInit {
 interface T212Summary {
   currency?: string;
   cash?: { availableToTrade?: number; inPies?: number; reservedForOrders?: number };
+  investments?: { currentValue?: number; totalCost?: number };
 }
 
-interface T212Position {
-  instrument: { ticker: string; isin?: string; name?: string; currency?: string };
-  quantity: number;
-  averagePricePaid?: number;
-  currentPrice?: number;
+export interface Trading212Read {
+  items: ExternalItem[];
+  accountCurrency: string;
+  /** `investments.currentValue` of the summary: the broker's own total, for the cross-check. */
+  investmentsValue?: number;
 }
 
-/** Cash first, then every open position. Throws when either read fails: a partial list must never zero a holding. */
-export async function readTrading212(): Promise<ExternalItem[]> {
+/**
+ * Cash first, then every open position, each valued in the account currency from the broker's own
+ * `walletImpact` (t212PositionToItem). Throws when either read fails: a partial list must never
+ * zero a holding.
+ */
+export async function readTrading212(): Promise<Trading212Read> {
   const summary = await readJson<T212Summary>(await fetch(`${T212_BASE}/equity/account/summary`, { headers: t212Headers(), cache: 'no-store' }), 'Trading 212');
-  const positions = await readJson<T212Position[]>(await fetch(`${T212_BASE}/equity/positions`, { headers: t212Headers(), cache: 'no-store' }), 'Trading 212');
+  const positions = await readJson<T212PositionPayload[]>(await fetch(`${T212_BASE}/equity/positions`, { headers: t212Headers(), cache: 'no-store' }), 'Trading 212');
   if (!Array.isArray(positions)) throw new BrokerError('Trading 212: elenco posizioni non valido');
 
-  const accountCurrency = (summary.currency ?? 'EUR').toUpperCase();
+  const accountCurrency = normalizeCurrencyCode(summary.currency ?? 'EUR');
   const items: ExternalItem[] = [
     { sourceKey: 't212:cash', provider: 'trading212', kind: 'cash', label: 'Trading 212 — liquidità', currency: accountCurrency, amount: t212CashOf(summary) },
+    ...positions.map((p) => t212PositionToItem(p, accountCurrency)),
   ];
-  for (const p of positions) {
-    const name = p.instrument.name?.trim() || p.instrument.ticker;
-    items.push({
-      sourceKey: t212PositionKey(p.instrument),
-      provider: 'trading212',
-      kind: 'position',
-      label: `${name} (${p.instrument.ticker})`,
-      currency: (p.instrument.currency ?? accountCurrency).toUpperCase(),
-      amount: p.quantity,
-      averagePrice: p.averagePricePaid,
-      currentPrice: p.currentPrice,
-      isin: p.instrument.isin || undefined,
-    });
+  return { items, accountCurrency, investmentsValue: summary.investments?.currentValue };
+}
+
+interface T212TradableInstrument {
+  ticker?: string;
+  type?: string;
+}
+
+/**
+ * The instrument type of the given Trading 212 tickers (`STOCK`, `ETF`…), from
+ * `GET /equity/metadata/instruments` — the whole catalogue in one call (1 req / 50 s), read only when
+ * the owner creates instruments. `available: false` when the key may not read the catalogue (the
+ * «Metadata» permission unticked): the caller then types by name.
+ */
+export async function readTrading212InstrumentTypes(tickers: string[]): Promise<{ available: boolean; types: Record<string, string> }> {
+  const response = await fetch(`${T212_BASE}/equity/metadata/instruments`, { headers: t212Headers(), cache: 'no-store' });
+  if (response.status === 401 || response.status === 403) return { available: false, types: {} };
+  const catalogue = await readJson<T212TradableInstrument[]>(response, 'Trading 212');
+  const wanted = new Set(tickers);
+  const types: Record<string, string> = {};
+  for (const instrument of Array.isArray(catalogue) ? catalogue : []) {
+    if (instrument.ticker && instrument.type && wanted.has(instrument.ticker)) types[instrument.ticker] = instrument.type;
   }
-  return items;
+  return { available: true, types };
 }
 
 // ─── eToro ──────────────────────────────────────────────────────────────────────────────────────

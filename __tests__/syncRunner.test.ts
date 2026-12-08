@@ -6,7 +6,9 @@
  *    a bound position does (it was sold out);
  *  - a source nobody bound is read and reported, never written;
  *  - an expired bank consent is not even called;
- *  - a cash account outside the euro gets the day's rate, or its dollars would count as euro.
+ *  - nothing comes from outside the APIs: a cash account outside the euro is refused, never
+ *    converted; a broker price is written only on an instrument the app does not price itself;
+ *  - «Sincronizza ora» passes the owner's request as PSU headers, the cron never does.
  * Figures are invented and round.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,11 +35,12 @@ vi.mock('@/lib/server/assetTransactionUseCase', () => ({
 }));
 vi.mock('@/lib/utils/assetTransactionUtils', () => ({ LedgerValidationError: class LedgerValidationError extends Error {} }));
 vi.mock('@/lib/services/dashboardOverviewInvalidation.server', () => ({ invalidateDashboardOverviewSummaryServer: async () => undefined }));
-vi.mock('@/lib/server/tradeFxService', () => ({ resolveEcbRateToEur: async () => ({ rate: 0.9, isLatest: true }) }));
 
 const getBalances = vi.fn();
+const listAspsps = vi.fn();
 vi.mock('@/lib/server/sync/enableBanking', () => ({
-  getBalances: (uid: string) => getBalances(uid),
+  getBalances: (uid: string, headers?: Record<string, string>) => getBalances(uid, headers),
+  listAspsps: (country: string) => listAspsps(country),
   isEnableBankingConfigured: () => true,
   EnableBankingError: class EnableBankingError extends Error {
     status = 500;
@@ -45,11 +48,12 @@ vi.mock('@/lib/server/sync/enableBanking', () => ({
 }));
 
 let t212: () => Promise<ExternalItem[]> = async () => [];
+let t212Invested: number | undefined;
 let etoro: () => Promise<{ items: ExternalItem[]; skippedLabels: string[] }> = async () => ({ items: [], skippedLabels: [] });
 vi.mock('@/lib/server/sync/brokers', () => ({
   isTrading212Configured: () => true,
   isEtoroConfigured: () => true,
-  readTrading212: () => t212(),
+  readTrading212: async () => ({ items: await t212(), accountCurrency: 'EUR', investmentsValue: t212Invested }),
   readEtoro: () => etoro(),
 }));
 
@@ -76,9 +80,12 @@ beforeEach(() => {
   update.mockClear();
   createAssetTransaction.mockClear();
   getBalances.mockReset();
+  listAspsps.mockReset();
+  listAspsps.mockResolvedValue([{ name: 'Banca Prova', country: 'IT', required_psu_headers: ['Psu-Ip-Address', 'Psu-User-Agent'] }]);
   saved.length = 0;
   assets = [];
   t212 = async () => [];
+  t212Invested = undefined;
   etoro = async () => ({ items: [], skippedLabels: [] });
   state = { userId: 'owner', bankSessions: [], bindings: [], externalItems: [], updatedAt: new Date() };
 });
@@ -114,6 +121,40 @@ describe('runSync — banks', () => {
     expect(getBalances).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
     expect(report.results.find((r) => r.sourceKey === 'eb:a1')?.status).toBe('expired');
+  });
+
+  describe('PSU headers', () => {
+    const session = () => ({ sessionId: 's1', aspspName: 'Banca Prova', aspspCountry: 'IT', validUntil: FUTURE, createdAt: new Date(), accounts: [{ uid: 'a1', name: 'Conto', currency: 'EUR' }] });
+    const owner = { 'Psu-Ip-Address': '192.0.2.10', 'Psu-User-Agent': 'Browser di prova', 'Psu-Accept-language': 'it-IT' };
+
+    beforeEach(() => {
+      state.bankSessions = [session()];
+      getBalances.mockResolvedValue({ balances: [{ balance_amount: { amount: '100.00', currency: 'EUR' }, balance_type: 'CLBD' }] });
+    });
+
+    it('sends the owner’s request to the bank on «Sincronizza ora»', async () => {
+      await runSync('owner', 'manual', { psu: owner });
+      expect(getBalances).toHaveBeenCalledWith('a1', owner);
+    });
+
+    it('sends none from the cron, which is an unattended read', async () => {
+      await runSync('owner', 'cron');
+      expect(listAspsps).not.toHaveBeenCalled();
+      expect(getBalances).toHaveBeenCalledWith('a1', {});
+    });
+
+    it('sends none when the bank requires one the app cannot supply', async () => {
+      listAspsps.mockResolvedValue([{ name: 'Banca Prova', country: 'IT', required_psu_headers: ['Psu-Ip-Address', 'Psu-Geo-Location'] }]);
+      await runSync('owner', 'manual', { psu: owner });
+      expect(getBalances).toHaveBeenCalledWith('a1', {});
+    });
+
+    it('sends none when the bank list could not be read, and still reads the balance', async () => {
+      listAspsps.mockRejectedValue(new Error('down'));
+      const report = await runSync('owner', 'manual', { psu: owner });
+      expect(getBalances).toHaveBeenCalledWith('a1', {});
+      expect(report.results.find((r) => r.sourceKey === 'eb:a1')?.status).toBe('unbound');
+    });
   });
 });
 
@@ -164,15 +205,54 @@ describe('runSync — brokers', () => {
     expect(createAssetTransaction.mock.calls[0][1]).toMatchObject({ assetId: 'st1', quantity: 4, pricePerUnit: 150 });
   });
 
-  it('values a dollar cash account at the day’s rate even when the balance did not move', async () => {
+  it('refuses a dollar cash account instead of converting it with a rate from outside', async () => {
     state.bindings = [{ sourceKey: 'etoro:cash', assetId: 'usd1', kind: 'cash', createdAt: new Date() }];
     assets = [asset({ id: 'usd1', type: 'cash', quantity: 100, currency: 'USD' })];
-    etoro = async () => ({ items: [{ sourceKey: 'etoro:cash', provider: 'etoro', kind: 'cash', label: 'eToro', currency: 'USD', amount: 100 }], skippedLabels: [] });
+    etoro = async () => ({ items: [{ sourceKey: 'etoro:cash', provider: 'etoro', kind: 'cash', label: 'eToro', currency: 'USD', amount: 150 }], skippedLabels: [] });
 
     const report = await runSync('owner', 'manual');
 
-    expect(update.mock.calls[0][1]).toMatchObject({ currentPriceEur: 0.9 });
-    expect(report.results.find((r) => r.sourceKey === 'etoro:cash')?.status).toBe('unchanged');
+    expect(update).not.toHaveBeenCalled();
+    const row = report.results.find((r) => r.sourceKey === 'etoro:cash');
+    expect(row?.status).toBe('error');
+    expect(row?.detail).toMatch(/fonte esterna/);
+  });
+
+  it('writes the broker’s value per unit on an instrument the app does not price itself', async () => {
+    state.bindings = [{ sourceKey: 't212:pos:IE00TEST0001', assetId: 'etf1', kind: 'position', createdAt: new Date() }];
+    assets = [asset({ id: 'etf1', type: 'etf', quantity: 12, averageCost: 50, currentPrice: 50, autoUpdatePrice: false })];
+    t212 = async () => [{ ...position(12), currentPrice: 55 }];
+
+    const report = await runSync('owner', 'manual');
+
+    expect(createAssetTransaction).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][1]).toMatchObject({ currentPrice: 55 });
+    expect(report.results.find((r) => r.sourceKey === 't212:pos:IE00TEST0001')?.status).toBe('updated');
+  });
+
+  it('leaves the price of an instrument the app prices itself', async () => {
+    state.bindings = [{ sourceKey: 't212:pos:IE00TEST0001', assetId: 'etf1', kind: 'position', createdAt: new Date() }];
+    assets = [asset({ id: 'etf1', type: 'etf', quantity: 12, averageCost: 50, currentPrice: 50 })];
+    t212 = async () => [{ ...position(12), currentPrice: 55 }];
+
+    const report = await runSync('owner', 'manual');
+
+    expect(update).not.toHaveBeenCalled();
+    expect(report.results.find((r) => r.sourceKey === 't212:pos:IE00TEST0001')?.status).toBe('unchanged');
+  });
+
+  it('checks the positions against the broker’s own invested total', async () => {
+    t212 = async () => [{ ...position(10), currentPrice: 60 }];
+    t212Invested = 600;
+    let report = await runSync('owner', 'manual');
+    expect(report.results.find((r) => r.sourceKey === 't212:riscontro')?.status).toBe('unchanged');
+
+    t212Invested = 700;
+    report = await runSync('owner', 'manual');
+    const check = report.results.find((r) => r.sourceKey === 't212:riscontro');
+    expect(check?.status).toBe('error');
+    expect(check?.detail).toMatch(/700,00 EUR/);
   });
 
   it('keeps what a failed provider showed last time, for the page to bind', async () => {

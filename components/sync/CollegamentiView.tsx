@@ -26,7 +26,15 @@ import { useAssets } from '@/lib/hooks/useAssets';
 import { createAsset } from '@/lib/services/assetService';
 import { authenticatedFetch } from '@/lib/utils/authFetch';
 import { queryKeys } from '@/lib/query/queryKeys';
-import { bankAccountKey, canBind, consentStatus, sourceKindOf } from '@/lib/utils/syncPlan';
+import {
+  bankAccountKey,
+  brokerInstrumentFormData,
+  canBind,
+  consentStatus,
+  instrumentNameOf,
+  instrumentTypeFor,
+  sourceKindOf,
+} from '@/lib/utils/syncPlan';
 import { Tile } from '@/components/ui/tile';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -87,6 +95,10 @@ interface SourceRow {
   currency?: string;
   amount?: number;
   isin?: string;
+  provider?: SyncProvider;
+  /** Broker positions: the broker's instrument id and value per unit, for «Crea e abbina tutti». */
+  brokerTicker?: string;
+  currentPrice?: number;
 }
 
 async function readJson<T>(response: Response): Promise<T> {
@@ -116,10 +128,58 @@ function formatDate(value: string): string {
 
 function describeItem(item: ExternalItem): string {
   if (item.kind === 'cash') return formatMoney(item.amount, item.currency);
-  const units = item.amount.toLocaleString('it-IT', { maximumFractionDigits: 8 });
-  return item.averagePrice !== undefined && item.currency
-    ? `${units} quote · prezzo medio ${item.averagePrice.toLocaleString('it-IT', { maximumFractionDigits: 4 })} ${item.currency}`
-    : `${units} quote`;
+  const parts = [`${item.amount.toLocaleString('it-IT', { maximumFractionDigits: 8 })} quote`];
+  if (item.currency && item.averagePrice !== undefined) parts.push(`costo medio ${formatMoney(item.averagePrice, item.currency)}`);
+  if (item.currency && item.currentPrice !== undefined) parts.push(`valore ${formatMoney(item.amount * item.currentPrice, item.currency)}`);
+  if (item.instrumentCurrency && item.currency && item.instrumentCurrency !== item.currency) parts.push(`quotato in ${item.instrumentCurrency}`);
+  return parts.join(' · ');
+}
+
+interface BulkCreateResult {
+  created: number;
+  failed: string[];
+  typedByName: boolean;
+}
+
+/**
+ * «Crea e abbina tutti»: one instrument per unbound broker position, from the broker's data alone —
+ * name, ISIN, its own ticker, the type from its catalogue (by name when the key may not read it), the
+ * value per unit as a manual price — then ONE bulk binding. Module scope, not in a component: a loop
+ * with try/catch the React Compiler would refuse inside one. A position whose creation fails is named
+ * and left unbound; the others go on.
+ */
+async function createAndBindAll(ownerId: string, rows: SourceRow[]): Promise<BulkCreateResult> {
+  const tickers = rows.map((r) => r.brokerTicker).filter((t): t is string => !!t);
+  let types: Record<string, string> = {};
+  let available = false;
+  try {
+    const query = new URLSearchParams({ userId: ownerId, tickers: tickers.join(',') });
+    const answer = await readJson<{ available: boolean; types: Record<string, string> }>(await authenticatedFetch(`/api/sync/trading212/instruments?${query}`));
+    types = answer.types;
+    available = answer.available;
+  } catch {
+    available = false;
+  }
+
+  const pairs: Array<{ sourceKey: string; assetId: string }> = [];
+  const failed: string[] = [];
+  for (const row of rows) {
+    const name = instrumentNameOf(row.label, row.brokerTicker);
+    const type = instrumentTypeFor(row.brokerTicker ? types[row.brokerTicker] : undefined, name);
+    try {
+      const formData = brokerInstrumentFormData(
+        { label: row.label, currency: row.currency ?? 'EUR', currentPrice: row.currentPrice, isin: row.isin, brokerTicker: row.brokerTicker },
+        type
+      ) as AssetFormData;
+      pairs.push({ sourceKey: row.sourceKey, assetId: await createAsset(ownerId, formData) });
+    } catch (error) {
+      failed.push(`${name}: ${error instanceof Error ? error.message : 'creazione non riuscita'}`);
+    }
+  }
+  if (pairs.length > 0) {
+    await readJson<{ ok: true }>(await authenticatedFetch('/api/sync/bindings', { method: 'POST', body: JSON.stringify({ userId: ownerId, bindings: pairs }) }));
+  }
+  return { created: pairs.length, failed, typedByName: !available };
 }
 
 export function CollegamentiView() {
@@ -173,6 +233,24 @@ export function CollegamentiView() {
     onError: (error: Error) => toast.error(error.message),
   });
 
+  const bulkMutation = useMutation({
+    mutationFn: (rows: SourceRow[]) => createAndBindAll(ownerId ?? '', rows),
+    onSuccess: ({ created, failed, typedByName }) => {
+      if (created > 0) {
+        toast.success(
+          `${created === 1 ? 'Creato e abbinato 1 strumento' : `Creati e abbinati ${created} strumenti`}. Ora «Sincronizza ora» scrive quote, costo medio e prezzo dal broker.`
+        );
+      }
+      if (typedByName) toast.info('Il tipo (azione o ETF) è stato dedotto dal nome: la chiave non può leggere il catalogo. Puoi correggerlo in Patrimonio.');
+      if (failed.length > 0) toast.error(`Non creati: ${failed.join(' · ')}`);
+      invalidateAll();
+    },
+    onError: (error: Error) => {
+      toast.error(error.message);
+      invalidateAll();
+    },
+  });
+
   const data = stateQuery.data;
   const assets = useMemo(() => assetsQuery.data ?? [], [assetsQuery.data]);
 
@@ -214,11 +292,28 @@ export function CollegamentiView() {
   }
   for (const item of state.externalItems) {
     if (item.provider === 'enablebanking') continue;
-    rows.push({ sourceKey: item.sourceKey, kind: item.kind, label: item.label, reading: describeItem(item), currency: item.currency, amount: item.amount, isin: item.isin });
+    rows.push({
+      sourceKey: item.sourceKey,
+      kind: item.kind,
+      label: item.label,
+      reading: describeItem(item),
+      currency: item.currency,
+      amount: item.amount,
+      isin: item.isin,
+      provider: item.provider,
+      brokerTicker: item.brokerTicker,
+      currentPrice: item.currentPrice,
+    });
   }
   const cashRows = rows.filter((r) => r.kind === 'cash');
   const positionRows = rows.filter((r) => r.kind === 'position');
   const boundAsset = new Map(state.bindings.map((b) => [b.sourceKey, b.assetId]));
+  // «Crea e abbina tutti»: the unbound Trading 212 positions whose ISIN no instrument holds yet (one
+  // that does is offered as «Abbina …» on its row, never duplicated).
+  const heldIsins = new Set(assets.map((a) => a.isin?.toUpperCase()).filter(Boolean));
+  const creatable = positionRows.filter(
+    (r) => r.provider === 'trading212' && !boundAsset.has(r.sourceKey) && !(r.isin && heldIsins.has(r.isin.toUpperCase()))
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -255,6 +350,15 @@ export function CollegamentiView() {
           onBind={(sourceKey, assetId) => bindMutation.mutate({ sourceKey, assetId })}
           ownerId={ownerId ?? ''}
           emptyMessage="Nessuna posizione letta dai broker. Gli strumenti degli altri broker (Trade Republic, XTB, NAGA…) si inseriscono a mano in Patrimonio."
+          bulk={
+            creatable.length > 0
+              ? {
+                  count: creatable.length,
+                  running: bulkMutation.isPending,
+                  onRun: () => bulkMutation.mutate(creatable),
+                }
+              : undefined
+          }
         />
       </Tile>
 
@@ -486,6 +590,7 @@ function SourceGroup({
   onBind,
   ownerId,
   emptyMessage,
+  bulk,
 }: {
   title: string;
   rows: SourceRow[];
@@ -495,8 +600,11 @@ function SourceGroup({
   onBind: (sourceKey: string, assetId: string | null) => void;
   ownerId: string;
   emptyMessage: string;
+  /** «Crea e abbina tutti», with an inline confirmation: present when there is something to create. */
+  bulk?: { count: number; running: boolean; onRun: () => void };
 }) {
   const [creating, setCreating] = useState<string | null>(null);
+  const [confirmingBulk, setConfirmingBulk] = useState(false);
 
   // A promise chain, not try/catch: the React Compiler skips a component whose try block holds a
   // value block (`??`, a ternary) or a `finally` (reactCompilerCoverage.test.ts).
@@ -517,7 +625,33 @@ function SourceGroup({
 
   return (
     <section className="mt-2 flex flex-col gap-1">
-      <h3 className="text-[12px] font-medium uppercase tracking-[0.1em] text-muted-foreground">{title}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-[12px] font-medium uppercase tracking-[0.1em] text-muted-foreground">{title}</h3>
+        {bulk &&
+          (confirmingBulk ? (
+            <span className="flex flex-wrap items-center gap-2 text-[13px]">
+              {bulk.count === 1 ? 'Creo 1 strumento in Patrimonio e lo abbino?' : `Creo ${bulk.count} strumenti in Patrimonio e li abbino?`}
+              <Button
+                size="sm"
+                disabled={bulk.running}
+                onClick={() => {
+                  setConfirmingBulk(false);
+                  bulk.onRun();
+                }}
+              >
+                Conferma
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmingBulk(false)}>
+                Annulla
+              </Button>
+            </span>
+          ) : (
+            <Button size="sm" variant="outline" disabled={bulk.running || busy} onClick={() => setConfirmingBulk(true)}>
+              <Plus aria-hidden="true" />
+              {bulk.running ? 'Creo gli strumenti…' : `Crea e abbina tutti (${bulk.count})`}
+            </Button>
+          ))}
+      </div>
       {rows.length === 0 ? (
         <p className="py-2 text-[13px] leading-[1.45] text-muted-foreground">{emptyMessage}</p>
       ) : (

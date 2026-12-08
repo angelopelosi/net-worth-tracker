@@ -7,6 +7,11 @@ girano sui server di Vercel.
 Tempo stimato: un'ora la prima volta. Le chiavi non vanno mai incollate in chat né nel codice:
 finiscono solo nelle variabili d'ambiente di Vercel.
 
+**Solo dati dalle API.** Ogni cifra arriva da Enable Banking, Trading 212 o eToro ed è calcolata con
+quello che restituiscono: niente quotazioni da altri siti, niente cambi da fonti esterne, niente dati
+importati da altri progetti. Quello che le API non danno già in euro viene rifiutato con il motivo,
+non convertito.
+
 ---
 
 ## 1. Il codice su GitHub
@@ -96,10 +101,13 @@ Su Vercel: `ETORO_API_KEY`, `ETORO_USER_KEY`.
 2. **Abbinamenti → Liquidità**: per ogni conto scegli il conto di Patrimonio che deve seguire la banca,
    oppure «Crea conto». Per i conti correnti imposta poi in Patrimonio la sottocategoria dei conti correnti
    (serve per il calcolo del bollo).
-3. **Abbinamenti → Posizioni**: per ogni posizione di Trading 212 / eToro scegli lo strumento di Patrimonio.
-   Se manca, crealo in Patrimonio con lo stesso ISIN (la pagina poi lo suggerisce). Se hai lo stesso ETF su
-   due broker, crea due strumenti, uno per broker.
-4. **Sincronizza ora** di nuovo: ora i saldi e le quantità vengono scritti.
+3. **Abbinamenti → Posizioni**: per Trading 212 premi **«Crea e abbina tutti»** e conferma: crea in Patrimonio
+   uno strumento per ogni posizione non ancora abbinata, con nome, ISIN e ticker presi dal broker, e li abbina.
+   Le posizioni che hanno già uno strumento con lo stesso ISIN restano fuori: per quelle premi «Abbina …».
+   Per eToro scegli lo strumento a mano. Se hai lo stesso ETF su due broker, crea due strumenti, uno per broker.
+4. **Sincronizza ora** di nuovo: ora i saldi, le quantità, il costo medio e (per gli strumenti creati dal
+   broker) il prezzo vengono scritti. Controlla la riga «Trading 212 — riscontro»: la somma delle posizioni
+   deve coincidere con il valore investito che dichiara Trading 212.
 5. Quello che non ha API (Trade Republic titoli, XTB, NAGA, Investing.one) lo inserisci a mano in Patrimonio.
 
 ## Come si comporta
@@ -109,5 +117,12 @@ Su Vercel: `ETORO_API_KEY`, `ETORO_USER_KEY`.
 - Le quantità cambiano con una **rettifica** nel Registro operazioni: niente plusvalenza registrata.
   Se una vendita ti interessa in Rendimenti, registrala a mano.
 - I saldi bancari sono quelli contabilizzati, non il «disponibile» (che può includere il fido).
-- La liquidità eToro è in dollari: il conto viene valorizzato in euro al cambio BCE del giorno.
+- Le posizioni Trading 212 arrivano già valorizzate in euro dal broker (costo medio e valore attuale, al suo
+  cambio): un'azione americana mostra «quotato in USD», ma le cifre sono in euro.
+- Un conto in una valuta diversa dall'euro (la liquidità eToro è in dollari) viene **rifiutato**: per contarlo
+  in euro servirebbe un cambio da fonte esterna.
+- **Limite delle banche**: senza di te davanti, una banca concede al massimo 4 letture al giorno (PSD2). Il
+  lavoro automatico ne usa una. «Sincronizza ora» invia i dati della tua connessione (indirizzo IP, browser)
+  così la banca la conta come lettura fatta da te; se una banca chiede un dato che il sito non può fornire,
+  la lettura conta tra le 4 e oltre la quarta la banca risponde «HUB046»: riprova il giorno dopo.
 - Le posizioni eToro a leva o allo scoperto (CFD) vengono escluse.
