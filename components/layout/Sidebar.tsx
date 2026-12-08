@@ -42,6 +42,7 @@ import {
   analysisNav,
   planningNav,
   assistantNavItem,
+  collegamentiNavItem,
   type NavItem,
 } from '@/lib/constants/navigation';
 import { Settings, LogOut, ChevronsUpDown, PanelLeftClose, PanelLeftOpen, Check, Users } from 'lucide-react';
@@ -271,6 +272,12 @@ export function AppSidebar() {
                       <SceneLink href="/dashboard/settings" onClick={closeMobile}>
                         <Settings className="size-4" />
                         Impostazioni
+                      </SceneLink>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild>
+                      <SceneLink href={collegamentiNavItem.href} onClick={closeMobile}>
+                        <collegamentiNavItem.icon className="size-4" />
+                        {collegamentiNavItem.name}
                       </SceneLink>
                     </DropdownMenuItem>
                   </DropdownMenuGroup>

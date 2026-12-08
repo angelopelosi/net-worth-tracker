@@ -22,7 +22,7 @@ import { useLogout } from '@/lib/hooks/useLogout';
 import { useAuth } from '@/contexts/AuthContext';
 import { useActiveAccount } from '@/contexts/ActiveAccountContext';
 import { getAccountLabel, getDisplayInfo } from '@/lib/utils/userDisplayUtils';
-import { analysisNav, planningNav, assistantNavItem } from '@/lib/constants/navigation';
+import { analysisNav, planningNav, assistantNavItem, collegamentiNavItem } from '@/lib/constants/navigation';
 import { SIDEBAR_AVATAR_CLASS } from '@/components/layout/shellStyles';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TILE_EYEBROW_CLASS } from '@/components/ui/tile';
@@ -316,6 +316,12 @@ export function SecondaryMenuDrawer({ open, onOpenChange }: SecondaryMenuDrawerP
                           <SceneLink href="/dashboard/settings" onClick={() => onOpenChange(false)}>
                             <Settings className="size-4" />
                             Impostazioni
+                          </SceneLink>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem asChild>
+                          <SceneLink href={collegamentiNavItem.href} onClick={() => onOpenChange(false)}>
+                            <collegamentiNavItem.icon className="size-4" />
+                            {collegamentiNavItem.name}
                           </SceneLink>
                         </DropdownMenuItem>
                       </DropdownMenuGroup>

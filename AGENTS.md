@@ -521,6 +521,12 @@ file used to carry.
 - What the user pins on a LEAF of the targets (`instrument`, a specific asset) is never rewritten by a model nor by «Applica»: `buildTargetsFromProposal` takes the CURRENT targets, the pins travel in the user content (the systems stay identical), a guard restores a pinned sub-target after the review. `assetAllocationService` imports `instrumentCodes.ts` only, never `targetInstruments.ts` (every page's weight).
 - The proposal is MONEY, the targets are EXPOSURE (2026-12-03): «Applica» writes `buildAppliedTargets`, never `buildTargetsFromProposal` alone; a portfolio bought as proposed must read no gap on Allocazione (`proposalExposure.test.ts`). A named one is matched by `matchNamedInstrument` only. A held fund's leg with no sub-category is NAMED in Patrimonio by «Applica» (the fund's ticker, `fundLegName`), legs before targets (2026-12-07).
 
+### Collegamenti · bank and broker sync → `doc/guide/collegamenti.md`
+- Enable Banking (balances) and the Trading 212 / eToro read APIs write ONLY the assets bound on the page; a failed read writes nothing and never zeroes a holding.
+- A holding moves through an `adjustment` in the ledger (`createAssetTransaction`), never by editing `quantity`; a balance is written absolute on a `cash` asset.
+- One owner per deployment (`SYNC_OWNER_UID`); keys are server secrets only; IBANs stored masked.
+- Il resto — the balance preference, the currency rules (`GBp`), consent renewal, the schedule, the blind spots — in `doc/guide/collegamenti.md`.
+
 ### Previdenza · Fondo Pensione → `doc/guide/previdenza.md`
 - `pensionFund` is an `AssetType`, never an `AssetClass`, never a ledger type; its value is statement-driven, held in `quantity` at price 1 (`assertFundValueLivesInQuantity`).
 - «Aggiorna valore» (`updatePensionFundValue`, 2026-09-13) overwrites the asset only, never a contribution; the value's age is ONE rule, `isPensionValueStale` — never re-derive it in a component.
