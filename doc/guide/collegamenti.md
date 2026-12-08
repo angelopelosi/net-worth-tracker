@@ -65,8 +65,14 @@ its securities, XTB, NAGA and any other broker without an API are entered by han
   sum with the summary's `investments.currentValue` (`t212Reconciliation`, within max(1 €, 0.1 %)):
   a row «Trading 212 — riscontro» in the report, an error when they disagree. A second row,
   «Trading 212 — totale dichiarato», sets the summary's `totalValue` against its cash + investments
-  (`t212TotalCheck`) and names any gap — money the broker counts outside the cash the read carries
-  (the owner's Trading 212 card balance is the candidate, 2026-12-08). Shown, never written.
+  (`t212TotalCheck`) and names the gap: the Trading 212 card plus a drift between the prices behind
+  the two figures. On 2026-12-08 the gap was 18,44 € with the owner's app showing the card at
+  19,69 € at the same time: the API gives no exact card balance, so the gap is shown and never
+  written, and the owner keeps «Trading 212 — carta» by hand in Patrimonio (his choice).
+- **Checks are always shown.** The report's check rows — «Trading 212 — riscontro» when it agrees,
+  «Trading 212 — totale dichiarato», «eToro — cambio» — carry the status `info` («controllo»):
+  listed first under the counts, never folded into «già allineato» (which the page counts but does
+  not list).
 - **«Crea e abbina tutti».** For the unbound Trading 212 and eToro positions in euro whose ISIN no instrument holds, one
   click (confirmed inline) creates each instrument from the broker's data alone
   (`brokerInstrumentFormData`: its ticker, name, ISIN, empty, `autoUpdatePrice: false`; the type from

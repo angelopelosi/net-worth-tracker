@@ -73,6 +73,7 @@ const stored: SyncStateResponse = {
       results: [
         { sourceKey: 'eb:a1', label: 'Banca Prova — Conto', status: 'updated', detail: '«Conto principale»: 1.000,00 EUR → 1.500,00 EUR.' },
         { sourceKey: 't212:pos:IE00TEST0001', label: 'ETF Prova (ABC_EQ)', status: 'unbound' },
+        { sourceKey: 't212:totale', label: 'Trading 212 — totale dichiarato', status: 'info', detail: 'Totale dichiarato 700,00 EUR = liquidità + investimenti.' },
       ],
     },
   },
@@ -104,6 +105,8 @@ describe('CollegamentiView', () => {
     expect(screen.getAllByRole('button', { name: /Crea conto/ })).toHaveLength(1);
     // The broker position suggests the instrument with the same ISIN.
     expect(screen.getByRole('button', { name: 'Abbina «ETF Mondo»' })).toBeTruthy();
+    // A check is always shown, with its words.
+    expect(screen.getByText(/Totale dichiarato 700,00 EUR = liquidità \+ investimenti\./)).toBeTruthy();
     // A position is read with the broker's own figures, in the account money.
     expect(screen.getByText(/^4 quote · costo medio 100,00 € · valore 460,00 € · quotato in USD · US0000000001$/)).toBeTruthy();
   });

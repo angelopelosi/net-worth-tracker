@@ -60,6 +60,7 @@ const COUNTRIES = [
 const STATUS_LABEL: Record<SyncResultStatus, string> = {
   updated: 'aggiornato',
   unchanged: 'già allineato',
+  info: 'controllo',
   unbound: 'da abbinare',
   skipped: 'escluso',
   error: 'errore',
@@ -395,7 +396,10 @@ export function CollegamentiView() {
 
 function RunTile({ report, running, onRun, anyProvider }: { report?: SyncRunReport; running: boolean; onRun: () => void; anyProvider: boolean }) {
   const counts = (report?.results ?? []).reduce<Partial<Record<SyncResultStatus, number>>>((acc, r) => ({ ...acc, [r.status]: (acc[r.status] ?? 0) + 1 }), {});
-  const attention = (report?.results ?? []).filter((r) => r.status === 'error' || r.status === 'expired' || r.status === 'updated' || r.status === 'skipped');
+  // The checks first (the brokers' own totals, eToro's rate): they answer «are the figures right?».
+  const attention = (report?.results ?? [])
+    .filter((r) => r.status === 'info' || r.status === 'error' || r.status === 'expired' || r.status === 'updated' || r.status === 'skipped')
+    .sort((a, b) => Number(b.status === 'info') - Number(a.status === 'info'));
   return (
     <Tile eyebrow="Sincronizzazione" aside={report ? `${report.trigger === 'cron' ? 'automatica' : 'manuale'} · ${formatDateTime(report.at)}` : undefined}>
       <div className="flex flex-wrap items-start justify-between gap-3">

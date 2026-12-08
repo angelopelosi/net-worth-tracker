@@ -93,6 +93,7 @@ export interface ExternalItem {
 export type SyncResultStatus =
   | 'updated' // the bound asset was written
   | 'unchanged' // the bound asset already said the same
+  | 'info' // a check the run reports, writing nothing (the broker's totals, eToro's rate): always shown
   | 'unbound' // read, but no asset is bound to it yet
   | 'skipped' // read, deliberately not applied (e.g. a leveraged eToro position)
   | 'error' // the read or the write failed
