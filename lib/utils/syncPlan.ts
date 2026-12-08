@@ -122,9 +122,19 @@ export type CashPlan =
   | { action: 'unchanged' }
   | { action: 'refuse'; reason: string };
 
-/** What the sync does to a bound cash account, given the balance it read. */
+/**
+ * What the sync does to a bound cash account, given the balance it read. A euro account only: one in
+ * another money would need an exchange rate to count in the net worth, and this project takes none
+ * from outside its APIs (the owner's rule, 2026-12-08) — refused with the reason, never converted.
+ */
 export function planCashUpdate(asset: { type: AssetType; currency: string; quantity: number }, item: Pick<ExternalItem, 'amount' | 'currency'>): CashPlan {
   if (asset.type !== 'cash') return { action: 'refuse', reason: 'L’asset abbinato non è un conto di liquidità.' };
+  if (normalizeCurrencyCode(asset.currency) !== BASE_CURRENCY) {
+    return {
+      action: 'refuse',
+      reason: `Conto in ${asset.currency}: per contarlo in euro servirebbe un cambio da una fonte esterna, che questo progetto non usa.`,
+    };
+  }
   const factor = sameMoneyFactor(item.currency, asset.currency);
   if (factor === null) {
     return { action: 'refuse', reason: `Valuta diversa: la fonte è in ${item.currency}, il conto in ${asset.currency}.` };
@@ -254,4 +264,182 @@ export const PENDING_AUTH_TTL_MS = 30 * 60 * 1000;
 
 export function isPendingAuthExpired(createdAt: Date, now: Date = new Date()): boolean {
   return now.getTime() - createdAt.getTime() > PENDING_AUTH_TTL_MS;
+}
+
+// ─── Values from the API only (2026-12-08, the owner's rule) ────────────────────────────────────
+//
+// «I dati vengono presi direttamente tramite API, e si calcola tutto con i dati che abbiamo, senza
+// reperirli da fonti esterne.» No price feed, no exchange-rate service: a position is valued with
+// what its broker returns, in the account's own currency, and a balance in a money other than the
+// euro is not converted by us at all.
+
+/** The money every figure of this project is kept in. */
+export const BASE_CURRENCY = 'EUR';
+
+/** A Trading 212 position as `GET /equity/positions` returns it. */
+export interface T212PositionPayload {
+  instrument: { ticker: string; isin?: string | null; name?: string | null; currency?: string | null };
+  quantity: number;
+  averagePricePaid?: number;
+  currentPrice?: number;
+  walletImpact?: { currency?: string | null; currentValue?: number | null; totalCost?: number | null };
+}
+
+/**
+ * One Trading 212 position as an `ExternalItem`, valued in the ACCOUNT currency from `walletImpact`:
+ * average cost = total cost ÷ units, current price = current value ÷ units. Trading 212 has already
+ * converted both at its own rates, so a share quoted in USD or GBX arrives in euro with no exchange
+ * rate of ours. Only when the broker sends no `walletImpact` does the item fall back to the
+ * instrument's own currency and prices — and then a euro instrument is refused, never converted.
+ */
+export function t212PositionToItem(p: T212PositionPayload, accountCurrency: string): ExternalItem {
+  const instrumentCurrency = normalizeCurrencyCode(p.instrument.currency || accountCurrency);
+  const name = p.instrument.name?.trim() || p.instrument.ticker;
+  const base = {
+    sourceKey: t212PositionKey({ isin: p.instrument.isin ?? undefined, ticker: p.instrument.ticker }),
+    provider: 'trading212' as const,
+    kind: 'position' as const,
+    label: `${name} (${p.instrument.ticker})`,
+    amount: p.quantity,
+    isin: p.instrument.isin || undefined,
+    brokerTicker: p.instrument.ticker,
+    instrumentCurrency,
+  };
+  const impact = p.walletImpact;
+  const units = p.quantity;
+  if (impact?.currency && units > 0 && Number.isFinite(impact.currentValue) && Number.isFinite(impact.totalCost)) {
+    return {
+      ...base,
+      currency: normalizeCurrencyCode(impact.currency),
+      averagePrice: roundPrice((impact.totalCost as number) / units),
+      currentPrice: roundPrice((impact.currentValue as number) / units),
+    };
+  }
+  return { ...base, currency: instrumentCurrency, averagePrice: p.averagePricePaid, currentPrice: p.currentPrice };
+}
+
+/** Six decimals: a per-share figure in euro, precise enough for fractional shares. */
+export function roundPrice(value: number): number {
+  return Math.round(value * 1e6) / 1e6;
+}
+
+export type PricePlan = { action: 'write'; currentPrice: number } | { action: 'none'; reason?: string };
+
+/**
+ * Whether the sync writes the broker's price on a bound instrument. Only an instrument the app does
+ * NOT price itself (`autoUpdatePrice === false`): one priced by the app's market job keeps its own,
+ * the sync never fights it. Same money only — a price is never converted.
+ */
+export function planPriceUpdate(
+  asset: { type: AssetType; currency: string; currentPrice: number; autoUpdatePrice?: boolean },
+  item: Pick<ExternalItem, 'currency' | 'currentPrice'> | undefined
+): PricePlan {
+  if (!item || item.currentPrice === undefined || !Number.isFinite(item.currentPrice) || item.currentPrice < 0) return { action: 'none' };
+  if (asset.autoUpdatePrice !== false) return { action: 'none', reason: 'prezzo aggiornato dall’app' };
+  const factor = sameMoneyFactor(item.currency, asset.currency);
+  if (factor === null) return { action: 'none', reason: `prezzo in ${item.currency}, strumento in ${asset.currency}` };
+  const price = roundPrice(item.currentPrice * factor);
+  if (Math.abs(price - (asset.currentPrice ?? 0)) < 1e-6) return { action: 'none' };
+  return { action: 'write', currentPrice: price };
+}
+
+/**
+ * The broker's own cross-check, from its own figures: the positions' values summed against the
+ * account summary's `investments.currentValue`. Within a euro, or 0.1 % on a large portfolio, they
+ * agree — the summary rounds, and a price can move between the two calls.
+ */
+export function t212Reconciliation(
+  reportedInvestments: number | undefined,
+  items: Pick<ExternalItem, 'kind' | 'provider' | 'amount' | 'currentPrice'>[]
+): { sum: number; reported: number; agrees: boolean } | null {
+  if (reportedInvestments === undefined || !Number.isFinite(reportedInvestments)) return null;
+  const sum = items
+    .filter((i) => i.provider === 'trading212' && i.kind === 'position' && i.currentPrice !== undefined)
+    .reduce((total, i) => total + i.amount * (i.currentPrice as number), 0);
+  const rounded = Math.round(sum * 100) / 100;
+  const tolerance = Math.max(1, Math.abs(reportedInvestments) * 0.001);
+  return { sum: rounded, reported: reportedInvestments, agrees: Math.abs(rounded - reportedInvestments) <= tolerance };
+}
+
+// ─── Instruments created from a broker's data ───────────────────────────────────────────────────
+
+export type BrokerInstrumentType = 'stock' | 'etf' | 'crypto';
+
+/**
+ * The app's instrument type for a Trading 212 one: from `GET /equity/metadata/instruments`'s `type`
+ * when the key may read it, from the name otherwise (an «ETF», «UCITS» or «ETC» in the name is a
+ * fund). Anything else is a share — the owner can change it in Patrimonio.
+ */
+export function instrumentTypeFor(t212Type: string | undefined, name: string): BrokerInstrumentType {
+  const type = (t212Type ?? '').toUpperCase();
+  if (type === 'ETF') return 'etf';
+  if (type === 'STOCK') return 'stock';
+  if (type === 'CRYPTO' || type === 'CRYPTOCURRENCY') return 'crypto';
+  return /\b(ETF|UCITS|ETC|ETN)\b/i.test(name) ? 'etf' : 'stock';
+}
+
+/** The broker's instrument name, without the «(TICKER)» the page appends. */
+export function instrumentNameOf(label: string, brokerTicker?: string): string {
+  return brokerTicker ? label.replace(` (${brokerTicker})`, '').trim() : label.trim();
+}
+
+/**
+ * The new instrument for one unbound broker position. Created EMPTY (quantity 0, «mai comprato»,
+ * as AssetDialog's empty create): the next sync's `adjustment` gives it units and PMC through the
+ * ledger. Priced by the broker (`autoUpdatePrice: false`, the broker's value per unit), kept in the
+ * money the broker values it in — never a ticker or a quote from elsewhere.
+ */
+export function brokerInstrumentFormData(
+  item: Pick<ExternalItem, 'label' | 'currency' | 'currentPrice' | 'isin' | 'brokerTicker'>,
+  type: BrokerInstrumentType
+) {
+  return {
+    ticker: item.brokerTicker ?? '',
+    name: instrumentNameOf(item.label, item.brokerTicker),
+    isin: item.isin,
+    type,
+    assetClass: type === 'crypto' ? ('crypto' as const) : ('equity' as const),
+    currency: item.currency,
+    quantity: 0,
+    averageCost: undefined,
+    createdEmpty: true as const,
+    currentPrice: item.currentPrice ?? 0,
+    isLiquid: true,
+    autoUpdatePrice: false,
+    stampDutyExempt: false,
+    isPrimaryResidence: false,
+    allocationRole: 'tradable' as const,
+  };
+}
+
+// ─── The owner present: PSU headers ─────────────────────────────────────────────────────────────
+
+/** The PSU headers this app can supply from the owner's own request (no geolocation). */
+export const SUPPLIABLE_PSU_HEADERS = [
+  'Psu-Ip-Address',
+  'Psu-User-Agent',
+  'Psu-Referer',
+  'Psu-Accept',
+  'Psu-Accept-Charset',
+  'Psu-Accept-Encoding',
+  'Psu-Accept-language',
+] as const;
+
+/**
+ * The headers to send for a read made WITH the owner present («Sincronizza ora»), so that the bank
+ * does not count it among the four unattended reads a day PSD2 allows. Enable Banking wants ALL of
+ * a bank's `required_psu_headers` or none: when one is required that this app cannot supply (a
+ * geolocation), or the owner's IP is unknown, nothing is sent and the read counts as unattended.
+ */
+export function psuHeadersFor(required: string[] | undefined, available: Record<string, string | undefined>): Record<string, string> {
+  const byLowerName = new Map(
+    Object.entries(available)
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim() !== '')
+      .map(([name, value]) => [name.toLowerCase(), [name, value.trim()] as const])
+  );
+  if (!byLowerName.has('psu-ip-address')) return {};
+  for (const name of required ?? []) {
+    if (!byLowerName.has(name.toLowerCase())) return {};
+  }
+  return Object.fromEntries([...byLowerName.values()]);
 }

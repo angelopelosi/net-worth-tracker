@@ -103,6 +103,8 @@ export interface Aspsp {
   /** Seconds. */
   maximum_consent_validity?: number;
   psu_types?: string[];
+  /** The PSU headers this bank needs to treat a data read as made with the owner present. */
+  required_psu_headers?: string[];
 }
 
 export async function listAspsps(country: string): Promise<Aspsp[]> {
@@ -173,10 +175,14 @@ export interface EbBalancesResponse {
 }
 
 /**
- * The balances of one account. Called WITHOUT the PSU headers: the owner is not present (the cron),
- * so the request counts against the bank's daily allowance of unattended reads (PSD2: four a day),
- * which one daily run stays far within.
+ * The balances of one account.
+ *
+ * Without `psuHeaders` (the cron) the read is UNATTENDED and counts against the bank's daily
+ * allowance — PSD2 lets a provider read an account at most four times a day with the owner away; a
+ * fifth answers «Allowed number of accesses exceeded for consent» (HUB046). With the owner's own
+ * headers («Sincronizza ora», `psuHeadersFor`) the bank treats the read as made by the owner, outside
+ * that allowance.
  */
-export async function getBalances(accountUid: string): Promise<EbBalancesResponse> {
-  return ebFetch(`/accounts/${encodeURIComponent(accountUid)}/balances`);
+export async function getBalances(accountUid: string, psuHeaders: Record<string, string> = {}): Promise<EbBalancesResponse> {
+  return ebFetch(`/accounts/${encodeURIComponent(accountUid)}/balances`, { headers: psuHeaders });
 }

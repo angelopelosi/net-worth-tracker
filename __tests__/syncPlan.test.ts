@@ -1,19 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateEtoroPositions,
+  brokerInstrumentFormData,
   canBind,
   consentStatus,
   consentValidUntil,
+  instrumentNameOf,
+  instrumentTypeFor,
   isPendingAuthExpired,
   maskIban,
   normalizeCurrencyCode,
   pickBalance,
   planCashUpdate,
   planPositionUpdate,
+  planPriceUpdate,
+  psuHeadersFor,
   sameMoneyFactor,
   sourceKindOf,
   t212CashOf,
   t212PositionKey,
+  t212PositionToItem,
+  t212Reconciliation,
 } from '@/lib/utils/syncPlan';
 
 describe('pickBalance', () => {
@@ -117,6 +124,12 @@ describe('planCashUpdate', () => {
     expect(planCashUpdate({ ...account, type: 'etf' }, { amount: 500, currency: 'EUR' }).action).toBe('refuse');
   });
 
+  it('refuses an account kept in another money even when the source agrees: no rate from outside', () => {
+    const plan = planCashUpdate({ ...account, currency: 'USD' }, { amount: 500, currency: 'USD' });
+    expect(plan.action).toBe('refuse');
+    expect(plan.action === 'refuse' && plan.reason).toMatch(/fonte esterna/);
+  });
+
   it('writes a negative balance as it is (an overdrawn account)', () => {
     expect(planCashUpdate(account, { amount: -20, currency: 'EUR' })).toEqual({ action: 'write', quantity: -20 });
   });
@@ -203,5 +216,126 @@ describe('consent', () => {
   it('expires a pending authorisation after thirty minutes', () => {
     expect(isPendingAuthExpired(new Date(now.getTime() - 29 * 60_000), now)).toBe(false);
     expect(isPendingAuthExpired(new Date(now.getTime() - 31 * 60_000), now)).toBe(true);
+  });
+});
+
+describe('t212PositionToItem', () => {
+  const payload = {
+    instrument: { ticker: 'ABCd_US_EQ', isin: 'US0000000001', name: 'Azienda Prova', currency: 'USD' },
+    quantity: 4,
+    averagePricePaid: 110,
+    currentPrice: 125,
+    walletImpact: { currency: 'EUR', totalCost: 400, currentValue: 460 },
+  };
+
+  it('values the position in the account money from the broker’s own wallet impact', () => {
+    expect(t212PositionToItem(payload, 'EUR')).toMatchObject({
+      sourceKey: 't212:pos:US0000000001',
+      provider: 'trading212',
+      kind: 'position',
+      label: 'Azienda Prova (ABCd_US_EQ)',
+      currency: 'EUR',
+      amount: 4,
+      averagePrice: 100,
+      currentPrice: 115,
+      isin: 'US0000000001',
+      brokerTicker: 'ABCd_US_EQ',
+      instrumentCurrency: 'USD',
+    });
+  });
+
+  it('falls back to the instrument’s own money and prices when the broker sends no wallet impact', () => {
+    const item = t212PositionToItem({ ...payload, walletImpact: undefined }, 'EUR');
+    expect(item).toMatchObject({ currency: 'USD', averagePrice: 110, currentPrice: 125 });
+  });
+
+  it('keeps pence apart from pounds', () => {
+    const item = t212PositionToItem({ ...payload, instrument: { ...payload.instrument, currency: 'GBp' }, walletImpact: undefined }, 'EUR');
+    expect(item.currency).toBe('GBX');
+  });
+});
+
+describe('planPriceUpdate', () => {
+  const manual = { type: 'etf' as const, currency: 'EUR', currentPrice: 50, autoUpdatePrice: false };
+
+  it('writes the broker’s price on an instrument the app does not price', () => {
+    expect(planPriceUpdate(manual, { currency: 'EUR', currentPrice: 52.5 })).toEqual({ action: 'write', currentPrice: 52.5 });
+  });
+
+  it('never touches an instrument priced by the app', () => {
+    expect(planPriceUpdate({ ...manual, autoUpdatePrice: true }, { currency: 'EUR', currentPrice: 52.5 }).action).toBe('none');
+    expect(planPriceUpdate({ ...manual, autoUpdatePrice: undefined }, { currency: 'EUR', currentPrice: 52.5 }).action).toBe('none');
+  });
+
+  it('never converts a price into another money', () => {
+    expect(planPriceUpdate(manual, { currency: 'USD', currentPrice: 52.5 }).action).toBe('none');
+  });
+
+  it('leaves an unchanged price alone', () => {
+    expect(planPriceUpdate(manual, { currency: 'EUR', currentPrice: 50 }).action).toBe('none');
+  });
+});
+
+describe('t212Reconciliation', () => {
+  const pos = (amount: number, currentPrice: number) => ({ provider: 'trading212' as const, kind: 'position' as const, amount, currentPrice });
+
+  it('agrees within a euro, ignoring cash', () => {
+    const check = t212Reconciliation(1000.5, [pos(10, 60), pos(4, 100), { provider: 'trading212', kind: 'cash', amount: 300 }]);
+    expect(check).toEqual({ sum: 1000, reported: 1000.5, agrees: true });
+  });
+
+  it('flags a gap the rounding does not explain', () => {
+    expect(t212Reconciliation(1100, [pos(10, 60), pos(4, 100)])?.agrees).toBe(false);
+  });
+
+  it('has nothing to say without the broker’s total', () => {
+    expect(t212Reconciliation(undefined, [pos(10, 60)])).toBeNull();
+  });
+});
+
+describe('instruments created from a broker', () => {
+  it('takes the type from the broker’s catalogue, else from the name', () => {
+    expect(instrumentTypeFor('ETF', 'Qualsiasi')).toBe('etf');
+    expect(instrumentTypeFor('STOCK', 'Fondo UCITS ETF')).toBe('stock');
+    expect(instrumentTypeFor(undefined, 'Indice Mondo UCITS ETF Acc')).toBe('etf');
+    expect(instrumentTypeFor(undefined, 'Azienda Prova')).toBe('stock');
+  });
+
+  it('drops the ticker the page appends to the name', () => {
+    expect(instrumentNameOf('Azienda Prova (ABC_EQ)', 'ABC_EQ')).toBe('Azienda Prova');
+    expect(instrumentNameOf('Azienda Prova')).toBe('Azienda Prova');
+  });
+
+  it('creates an empty instrument priced by the broker, in the broker’s money', () => {
+    const data = brokerInstrumentFormData({ label: 'Azienda Prova (ABC_EQ)', currency: 'EUR', currentPrice: 115, isin: 'US0000000001', brokerTicker: 'ABC_EQ' }, 'stock');
+    expect(data).toMatchObject({
+      ticker: 'ABC_EQ',
+      name: 'Azienda Prova',
+      isin: 'US0000000001',
+      type: 'stock',
+      assetClass: 'equity',
+      currency: 'EUR',
+      quantity: 0,
+      createdEmpty: true,
+      currentPrice: 115,
+      autoUpdatePrice: false,
+    });
+    expect(brokerInstrumentFormData({ label: 'Moneta', currency: 'EUR' }, 'crypto').assetClass).toBe('crypto');
+  });
+});
+
+describe('psuHeadersFor', () => {
+  const owner = { 'Psu-Ip-Address': '192.0.2.10', 'Psu-User-Agent': 'Browser di prova', 'Psu-Referer': undefined };
+
+  it('sends what the owner’s request carries when the bank’s requirements are met', () => {
+    expect(psuHeadersFor(['psu-ip-address', 'Psu-User-Agent'], owner)).toEqual({ 'Psu-Ip-Address': '192.0.2.10', 'Psu-User-Agent': 'Browser di prova' });
+  });
+
+  it('sends nothing when one required header is missing: all or none', () => {
+    expect(psuHeadersFor(['Psu-Ip-Address', 'Psu-Geo-Location'], owner)).toEqual({});
+  });
+
+  it('sends nothing without the owner’s address', () => {
+    expect(psuHeadersFor([], { 'Psu-User-Agent': 'Browser di prova' })).toEqual({});
   });
 });

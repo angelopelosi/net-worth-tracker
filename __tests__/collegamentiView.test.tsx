@@ -4,7 +4,7 @@
  * report; then the demo's refusal. The API is mocked at `authenticatedFetch`; figures are invented.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { SyncStateResponse } from '@/types/sync';
 
@@ -53,6 +53,19 @@ const stored: SyncStateResponse = {
     externalItems: [
       { sourceKey: 'eb:a1', provider: 'enablebanking', kind: 'cash', label: 'Banca Prova — Conto', currency: 'EUR', amount: 1500 },
       { sourceKey: 't212:pos:IE00TEST0001', provider: 'trading212', kind: 'position', label: 'ETF Prova (ABC_EQ)', currency: 'EUR', amount: 12, averagePrice: 50, isin: 'IE00TEST0001' },
+      {
+        sourceKey: 't212:pos:US0000000001',
+        provider: 'trading212',
+        kind: 'position',
+        label: 'Azienda Prova (XYZ_US_EQ)',
+        currency: 'EUR',
+        amount: 4,
+        averagePrice: 100,
+        currentPrice: 115,
+        isin: 'US0000000001',
+        brokerTicker: 'XYZ_US_EQ',
+        instrumentCurrency: 'USD',
+      },
     ],
     lastRun: {
       at: new Date('2026-03-01T17:10:00Z'),
@@ -91,6 +104,18 @@ describe('CollegamentiView', () => {
     expect(screen.getAllByRole('button', { name: /Crea conto/ })).toHaveLength(1);
     // The broker position suggests the instrument with the same ISIN.
     expect(screen.getByRole('button', { name: 'Abbina «ETF Mondo»' })).toBeTruthy();
+    // A position is read with the broker's own figures, in the account money.
+    expect(screen.getByText(/^4 quote · costo medio 100,00 € · valore 460,00 € · quotato in USD · US0000000001$/)).toBeTruthy();
+  });
+
+  it('offers to create only the positions no instrument holds yet, after a confirmation', async () => {
+    renderView();
+    // The ETF with a matching ISIN is offered «Abbina», not created again: one to create.
+    const bulk = await screen.findByRole('button', { name: 'Crea e abbina tutti (1)' });
+    fireEvent.click(bulk);
+    expect(screen.getByText('Creo 1 strumento in Patrimonio e lo abbino?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+    expect(screen.getByRole('button', { name: 'Crea e abbina tutti (1)' })).toBeTruthy();
   });
 
   it('names a provider without keys by its variables', async () => {

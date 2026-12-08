@@ -525,7 +525,8 @@ file used to carry.
 - Enable Banking (balances) and the Trading 212 / eToro read APIs write ONLY the assets bound on the page; a failed read writes nothing and never zeroes a holding.
 - A holding moves through an `adjustment` in the ledger (`createAssetTransaction`), never by editing `quantity`; a balance is written absolute on a `cash` asset.
 - One owner per deployment (`SYNC_OWNER_UID`); keys are server secrets only; IBANs stored masked.
-- Il resto — the balance preference, the currency rules (`GBp`), consent renewal, the schedule, the blind spots — in `doc/guide/collegamenti.md`.
+- Only the APIs (WORKFLOW rule 11): no price feed, no exchange rate; a non-euro cash account is refused, a broker price is written only where `autoUpdatePrice === false`.
+- Il resto — the balance preference, the currency rules (`GBp`), Trading 212's `walletImpact`, the PSU headers, «Crea e abbina tutti», consent renewal, the schedule, the blind spots — in `doc/guide/collegamenti.md`.
 
 ### Previdenza · Fondo Pensione → `doc/guide/previdenza.md`
 - `pensionFund` is an `AssetType`, never an `AssetClass`, never a ledger type; its value is statement-driven, held in `quantity` at price 1 (`assertFundValueLivesInQuantity`).

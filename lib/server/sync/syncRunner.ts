@@ -4,13 +4,21 @@ import { getUserAssetsAdmin } from '@/lib/server/assetAdminRepository';
 import { createAssetTransaction, TradeUseCaseError } from '@/lib/server/assetTransactionUseCase';
 import { LedgerValidationError } from '@/lib/utils/assetTransactionUtils';
 import { invalidateDashboardOverviewSummaryServer } from '@/lib/services/dashboardOverviewInvalidation.server';
-import { getBalances, EnableBankingError, isEnableBankingConfigured } from '@/lib/server/sync/enableBanking';
+import { getBalances, EnableBankingError, isEnableBankingConfigured, listAspsps } from '@/lib/server/sync/enableBanking';
 import { isEtoroConfigured, isTrading212Configured, readEtoro, readTrading212 } from '@/lib/server/sync/brokers';
 import { readSyncState, updateSyncState } from '@/lib/server/sync/syncStore';
-import { resolveEcbRateToEur } from '@/lib/server/tradeFxService';
-import { bankAccountKey, consentStatus, normalizeCurrencyCode, pickBalance, planCashUpdate, planPositionUpdate } from '@/lib/utils/syncPlan';
+import {
+  bankAccountKey,
+  consentStatus,
+  pickBalance,
+  planCashUpdate,
+  planPositionUpdate,
+  planPriceUpdate,
+  psuHeadersFor,
+  t212Reconciliation,
+} from '@/lib/utils/syncPlan';
 import type { Asset } from '@/types/assets';
-import type { ExternalItem, SyncProvider, SyncRunReport, SyncSourceResult } from '@/types/sync';
+import type { BankSession, ExternalItem, SyncProvider, SyncRunReport, SyncSourceResult } from '@/types/sync';
 
 /**
  * One synchronisation pass for one owner: READ every source, then WRITE only the bound assets.
@@ -24,7 +32,13 @@ import type { ExternalItem, SyncProvider, SyncRunReport, SyncSourceResult } from
  *  - a cash account takes the balance as its quantity (price 1, the app's convention) — the next run
  *    corrects any cashflow row linked to the account meanwhile, so the bank stays the figure of record;
  *  - a ledger instrument takes an `adjustment` trade through the ledger's own use case
- *    (`createAssetTransaction`), so the replay, the PMC in euro and the overview stay consistent.
+ *    (`createAssetTransaction`), so the replay, the PMC in euro and the overview stay consistent;
+ *    an instrument the app does not price itself (`autoUpdatePrice: false`) also takes the broker's
+ *    value per unit as its price.
+ *
+ * Nothing comes from outside the APIs (the owner's rule, 2026-12-08): no exchange rate, no price
+ * feed. A cash account outside the euro is refused, not converted; a Trading 212 position arrives
+ * already valued in the account currency by the broker.
  */
 
 const PROVIDER_NAME: Record<SyncProvider, string> = {
@@ -55,22 +69,6 @@ function describeWriteError(error: unknown): string {
   return error instanceof Error ? error.message : 'Errore sconosciuto';
 }
 
-/**
- * `currentPriceEur` (euro per ONE unit, price 1) and its stamp for a cash account outside the euro;
- * nothing for a euro account, nor when the rate cannot be read (the old one stays, a stale rate
- * beats a dollar counted as a euro).
- */
-async function cashFxPatch(asset: Asset): Promise<Record<string, unknown>> {
-  const currency = normalizeCurrencyCode(asset.currency ?? 'EUR');
-  if (currency === 'EUR') return {};
-  const fx = await resolveEcbRateToEur(asset.currency, new Date()).catch(() => null);
-  if (!fx || !(fx.rate > 0)) return {};
-  // The FX service answers per POUND for pence: a pence-denominated account is a hundredth of it.
-  const rate = Math.round((currency === 'GBX' ? fx.rate / 100 : fx.rate) * 1e8) / 1e8;
-  if (asset.currentPriceEur !== undefined && Math.abs(asset.currentPriceEur - rate) < 1e-6) return {};
-  return { currentPriceEur: rate, lastPriceUpdate: new Date() };
-}
-
 export function syncProvidersConfigured(): Record<SyncProvider, boolean> {
   return {
     enablebanking: isEnableBankingConfigured(),
@@ -79,7 +77,31 @@ export function syncProvidersConfigured(): Record<SyncProvider, boolean> {
   };
 }
 
-export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Promise<SyncRunReport> {
+/**
+ * Per bank, the PSU headers it requires (`GET /aspsps`, one call per country), or null when that
+ * could not be read — then nothing is sent and the read counts as unattended, which is never wrong.
+ */
+async function requiredPsuHeadersBySession(sessions: BankSession[]): Promise<Map<string, string[] | null>> {
+  const byKey = new Map<string, string[] | null>();
+  for (const country of new Set(sessions.map((s) => s.aspspCountry))) {
+    const banks = await listAspsps(country).catch(() => null);
+    for (const session of sessions.filter((s) => s.aspspCountry === country)) {
+      const bank = banks?.find((b) => b.name === session.aspspName);
+      byKey.set(session.sessionId, bank ? bank.required_psu_headers ?? [] : null);
+    }
+  }
+  return byKey;
+}
+
+export interface RunSyncOptions {
+  /**
+   * The owner's own request headers, as PSU headers («Sincronizza ora»): the banks then count the
+   * read as made by the owner, outside PSD2's four unattended reads a day. Absent for the cron.
+   */
+  psu?: Record<string, string | undefined>;
+}
+
+export async function runSync(ownerId: string, trigger: 'cron' | 'manual', options: RunSyncOptions = {}): Promise<SyncRunReport> {
   const state = await readSyncState(ownerId);
   const results: SyncSourceResult[] = [];
   const items: ExternalItem[] = [];
@@ -89,8 +111,11 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
   // ── 1. Banks ──────────────────────────────────────────────────────────────────────────────────
   if (isEnableBankingConfigured()) {
     readOk.enablebanking = true;
+    const required = options.psu && state.bankSessions.length > 0 ? await requiredPsuHeadersBySession(state.bankSessions) : null;
     for (const session of state.bankSessions) {
       const status = consentStatus(session.validUntil, now);
+      const requiredHere = required?.get(session.sessionId);
+      const psuHeaders = options.psu && requiredHere !== undefined && requiredHere !== null ? psuHeadersFor(requiredHere, options.psu) : {};
       for (const account of session.accounts) {
         const sourceKey = bankAccountKey(account.uid);
         const label = `${session.aspspName} — ${account.name}${account.ibanMasked ? ` ${account.ibanMasked}` : ''}`;
@@ -99,7 +124,7 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
           continue;
         }
         try {
-          const picked = pickBalance((await getBalances(account.uid)).balances);
+          const picked = pickBalance((await getBalances(account.uid, psuHeaders)).balances);
           if (!picked) {
             results.push({ sourceKey, label, status: 'error', detail: 'La banca non ha restituito un saldo leggibile.' });
             continue;
@@ -121,8 +146,21 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
   // ── 2. Brokers ────────────────────────────────────────────────────────────────────────────────
   if (isTrading212Configured()) {
     try {
-      items.push(...(await readTrading212()));
+      const read = await readTrading212();
+      items.push(...read.items);
       readOk.trading212 = true;
+      // The broker's own cross-check: its positions, summed, against its own total.
+      const check = t212Reconciliation(read.investmentsValue, read.items);
+      if (check) {
+        results.push({
+          sourceKey: 't212:riscontro',
+          label: 'Trading 212 — riscontro',
+          status: check.agrees ? 'unchanged' : 'error',
+          detail: check.agrees
+            ? `Somma delle posizioni ${formatAmount(check.sum, read.accountCurrency)} = valore investito dichiarato dal broker.`
+            : `Somma delle posizioni ${formatAmount(check.sum, read.accountCurrency)}, ma il broker dichiara ${formatAmount(check.reported, read.accountCurrency)}: controlla.`,
+        });
+      }
     } catch (error) {
       results.push({ sourceKey: 't212', label: 'Trading 212', status: 'error', detail: describeWriteError(error) });
     }
@@ -145,7 +183,7 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
   const assetsById = new Map<string, Asset>(assets.map((a) => [a.id, a]));
   const itemsByKey = new Map(items.map((i) => [i.sourceKey, i]));
   const boundKeys = new Set<string>();
-  let cashWritten = false;
+  let assetWritten = false;
 
   for (const binding of state.bindings) {
     boundKeys.add(binding.sourceKey);
@@ -169,21 +207,13 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
     try {
       if (binding.kind === 'cash') {
         const plan = planCashUpdate(asset, item!);
-        // A cash account outside the euro (eToro's credit is in USD) is valued through
-        // `currentPriceEur` (costBasisEur.ts → unitPriceEur), which the price updater never writes on
-        // a cash asset: the sync refreshes it with the day's rate, or the dollars would count as euro.
-        const fx = plan.action !== 'refuse' ? await cashFxPatch(asset) : {};
         if (plan.action === 'refuse') {
           results.push({ sourceKey: binding.sourceKey, label, status: 'error', detail: plan.reason });
         } else if (plan.action === 'unchanged') {
-          if (Object.keys(fx).length > 0) {
-            await adminDb.collection('assets').doc(asset.id).update({ ...fx, updatedAt: new Date() });
-            cashWritten = true;
-          }
           results.push({ sourceKey: binding.sourceKey, label, status: 'unchanged', detail: `«${asset.name}»: ${formatAmount(asset.quantity, asset.currency)}, già allineato.` });
         } else {
-          await adminDb.collection('assets').doc(asset.id).update({ quantity: plan.quantity, ...fx, updatedAt: new Date() });
-          cashWritten = true;
+          await adminDb.collection('assets').doc(asset.id).update({ quantity: plan.quantity, updatedAt: new Date() });
+          assetWritten = true;
           results.push({
             sourceKey: binding.sourceKey,
             label,
@@ -199,9 +229,10 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
       const plan = planPositionUpdate(asset, positionItem);
       if (plan.action === 'refuse') {
         results.push({ sourceKey: binding.sourceKey, label, status: 'error', detail: plan.reason });
-      } else if (plan.action === 'unchanged') {
-        results.push({ sourceKey: binding.sourceKey, label, status: 'unchanged', detail: `«${asset.name}»: ${formatQuantity(asset.quantity)} quote, già allineato.` });
-      } else {
+        continue;
+      }
+      const notes: string[] = [];
+      if (plan.action === 'adjust') {
         await createAssetTransaction(ownerId, {
           assetId: asset.id,
           type: 'adjustment',
@@ -210,15 +241,25 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
           pricePerUnit: plan.pricePerUnit,
           note: `Sincronizzazione ${PROVIDER_NAME[provider]}`,
         });
-        results.push({
-          sourceKey: binding.sourceKey,
-          label,
-          status: 'updated',
-          detail: item
-            ? `«${asset.name}»: ${formatQuantity(asset.quantity)} → ${formatQuantity(plan.quantity)} quote (rettifica nel Registro).`
-            : `«${asset.name}»: non più tra le posizioni di ${PROVIDER_NAME[provider]}, portato a zero (rettifica nel Registro).`,
-        });
+        notes.push(
+          item
+            ? `${formatQuantity(asset.quantity)} → ${formatQuantity(plan.quantity)} quote (rettifica nel Registro)`
+            : `non più tra le posizioni di ${PROVIDER_NAME[provider]}, portato a zero (rettifica nel Registro)`
+        );
       }
+      // The broker's value per unit as the price of an instrument the app does not price itself.
+      const price = planPriceUpdate(asset, positionItem);
+      if (price.action === 'write') {
+        await adminDb.collection('assets').doc(asset.id).update({ currentPrice: price.currentPrice, lastPriceUpdate: new Date(), updatedAt: new Date() });
+        notes.push(`prezzo ${formatAmount(asset.currentPrice ?? 0, asset.currency)} → ${formatAmount(price.currentPrice, asset.currency)}`);
+      }
+      if (notes.length > 0) assetWritten = true;
+      results.push({
+        sourceKey: binding.sourceKey,
+        label,
+        status: notes.length > 0 ? 'updated' : 'unchanged',
+        detail: notes.length > 0 ? `«${asset.name}»: ${notes.join('; ')}.` : `«${asset.name}»: ${formatQuantity(asset.quantity)} quote, già allineato.`,
+      });
     } catch (error) {
       results.push({ sourceKey: binding.sourceKey, label, status: 'error', detail: describeWriteError(error) });
     }
@@ -230,7 +271,7 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual'): Prom
     }
   }
 
-  if (cashWritten) {
+  if (assetWritten) {
     await invalidateDashboardOverviewSummaryServer(ownerId, 'sync_accounts').catch((error) => console.error('[sync] overview invalidation failed', error));
   }
 

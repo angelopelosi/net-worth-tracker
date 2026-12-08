@@ -70,11 +70,19 @@ export interface ExternalItem {
   currency: string;
   /** cash: the balance; position: the units held. */
   amount: number;
-  /** position only: the broker's average price per unit, in `currency`. */
+  /**
+   * position only: the broker's average cost per unit, in `currency`. For Trading 212 it is the
+   * position's total cost in the ACCOUNT currency divided by the units (`walletImpact`), so a share
+   * quoted in dollars or pence is still costed in euro without any exchange rate of ours.
+   */
   averagePrice?: number;
-  /** position only: the broker's current price per unit, in `currency`, when it gives one. */
+  /** position only: the broker's current value per unit, in `currency` (Trading 212: `walletImpact.currentValue / quantity`). */
   currentPrice?: number;
   isin?: string;
+  /** position only: the broker's own instrument id (Trading 212 «AAPL_US_EQ»), kept as the new instrument's ticker. */
+  brokerTicker?: string;
+  /** position only: the currency the instrument is QUOTED in at the broker, for the page (the value is in `currency`). */
+  instrumentCurrency?: string;
 }
 
 export type SyncResultStatus =
