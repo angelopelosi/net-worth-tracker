@@ -63,7 +63,10 @@ its securities, XTB, NAGA and any other broker without an API are entered by han
   app's market job keeps its price: the sync never fights it.
 - **The broker's own cross-check.** Each Trading 212 read sums its positions' values and compares the
   sum with the summary's `investments.currentValue` (`t212Reconciliation`, within max(1 €, 0.1 %)):
-  a row «Trading 212 — riscontro» in the report, an error when they disagree.
+  a row «Trading 212 — riscontro» in the report, an error when they disagree. A second row,
+  «Trading 212 — totale dichiarato», sets the summary's `totalValue` against its cash + investments
+  (`t212TotalCheck`) and names any gap — money the broker counts outside the cash the read carries
+  (the owner's Trading 212 card balance is the candidate, 2026-12-08). Shown, never written.
 - **«Crea e abbina tutti».** For the unbound Trading 212 and eToro positions in euro whose ISIN no instrument holds, one
   click (confirmed inline) creates each instrument from the broker's data alone
   (`brokerInstrumentFormData`: its ticker, name, ISIN, empty, `autoUpdatePrice: false`; the type from

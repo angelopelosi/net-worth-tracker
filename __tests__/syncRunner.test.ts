@@ -49,11 +49,16 @@ vi.mock('@/lib/server/sync/enableBanking', () => ({
 
 let t212: () => Promise<ExternalItem[]> = async () => [];
 let t212Invested: number | undefined;
+let t212Total: number | undefined;
 let etoro: () => Promise<{ items: ExternalItem[]; skippedLabels: string[] }> = async () => ({ items: [], skippedLabels: [] });
 vi.mock('@/lib/server/sync/brokers', () => ({
   isTrading212Configured: () => true,
   isEtoroConfigured: () => true,
-  readTrading212: async () => ({ items: await t212(), accountCurrency: 'EUR', investmentsValue: t212Invested }),
+  readTrading212: async () => {
+    const items = await t212();
+    const cash = items.filter((i) => i.kind === 'cash').reduce((sum, i) => sum + i.amount, 0);
+    return { items, accountCurrency: 'EUR', investmentsValue: t212Invested, cash, totalValue: t212Total };
+  },
   readEtoro: async () => ({ eurUsd: 1.25, costAtTodayRate: 0, ...(await etoro()) }),
 }));
 
@@ -86,6 +91,7 @@ beforeEach(() => {
   assets = [];
   t212 = async () => [];
   t212Invested = undefined;
+  t212Total = undefined;
   etoro = async () => ({ items: [], skippedLabels: [] });
   state = { userId: 'owner', bankSessions: [], bindings: [], externalItems: [], updatedAt: new Date() };
 });
@@ -252,6 +258,21 @@ describe('runSync — brokers', () => {
 
     expect(update).not.toHaveBeenCalled();
     expect(report.results.find((r) => r.sourceKey === 't212:pos:IE00TEST0001')?.status).toBe('unchanged');
+  });
+
+  it('shows the broker’s declared total and any gap from cash + investments, writing nothing', async () => {
+    t212 = async () => [{ sourceKey: 't212:cash', provider: 'trading212', kind: 'cash', label: 'cash', currency: 'EUR', amount: 100 }];
+    t212Invested = 600;
+    t212Total = 700;
+    let report = await runSync('owner', 'manual');
+    expect(report.results.find((r) => r.sourceKey === 't212:totale')?.detail).toBe('Totale dichiarato 700,00 EUR = liquidità + investimenti.');
+
+    t212Total = 720;
+    report = await runSync('owner', 'manual');
+    const row = report.results.find((r) => r.sourceKey === 't212:totale');
+    expect(row?.status).toBe('unchanged');
+    expect(row?.detail).toMatch(/differenza 20,00 EUR/);
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('checks the positions against the broker’s own invested total', async () => {

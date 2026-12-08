@@ -16,6 +16,7 @@ import {
   planPriceUpdate,
   psuHeadersFor,
   t212Reconciliation,
+  t212TotalCheck,
 } from '@/lib/utils/syncPlan';
 import type { Asset } from '@/types/assets';
 import type { BankSession, ExternalItem, SyncProvider, SyncRunReport, SyncSourceResult } from '@/types/sync';
@@ -159,6 +160,20 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual', optio
           detail: check.agrees
             ? `Somma delle posizioni ${formatAmount(check.sum, read.accountCurrency)} = valore investito dichiarato dal broker.`
             : `Somma delle posizioni ${formatAmount(check.sum, read.accountCurrency)}, ma il broker dichiara ${formatAmount(check.reported, read.accountCurrency)}: controlla.`,
+        });
+      }
+      // What the broker declares the whole account is worth, against cash + investments: a gap is
+      // money it counts outside the cash the read carries (the card?) — shown, never written.
+      const total = t212TotalCheck(read.totalValue, read.cash, read.investmentsValue);
+      if (total) {
+        results.push({
+          sourceKey: 't212:totale',
+          label: 'Trading 212 — totale dichiarato',
+          status: 'unchanged',
+          detail:
+            Math.abs(total.gap) < 0.01
+              ? `Totale dichiarato ${formatAmount(total.declared, read.accountCurrency)} = liquidità + investimenti.`
+              : `Totale dichiarato ${formatAmount(total.declared, read.accountCurrency)}; liquidità + investimenti ${formatAmount(total.ours, read.accountCurrency)}; differenza ${formatAmount(total.gap, read.accountCurrency)}, non compresa nella liquidità letta.`,
         });
       }
     } catch (error) {
