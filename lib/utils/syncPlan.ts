@@ -199,7 +199,11 @@ export interface EtoroPosition {
   isBuy: boolean;
   leverage: number;
   units: number;
+  /** In the instrument's own quote money. */
   openRate: number;
+  /** Instrument money → USD at the opening (1 for a dollar instrument). */
+  openConversionRate?: number;
+  openDateTime?: string;
 }
 
 export interface EtoroHolding {
@@ -233,6 +237,132 @@ export function aggregateEtoroPositions(positions: EtoroPosition[]): { holdings:
     averageOpenRate: units > 0 ? cost / units : 0,
   }));
   return { holdings, skipped: [...skipped].filter((id) => !byId.has(id)) };
+}
+
+// ─── eToro in euro, at eToro's own EUR/USD (2026-12-08) ──────────────────────────────────────────
+//
+// eToro keeps the account in USD. Nothing here takes a rate from outside the APIs (WORKFLOW rule
+// 11): the EUR/USD is eToro's own quote, read from the same API, as Trading 212 converts at its own.
+// A position's COST is converted at the EUR/USD of the day it was opened (eToro's daily closes), so
+// the euro PMC keeps the exchange effect; its VALUE, and the cash, at today's.
+
+/** eToro's `instrumentTypeID` the app has a type for. */
+const ETORO_TYPE_NAMES: Record<number, string> = { 5: 'STOCK', 6: 'ETF', 10: 'CRYPTO' };
+
+export function etoroTypeName(instrumentTypeId: number | undefined): string | undefined {
+  return instrumentTypeId === undefined ? undefined : ETORO_TYPE_NAMES[instrumentTypeId];
+}
+
+/** One instrument's quote as `GET /market-data/instruments/rates` returns it. */
+export interface EtoroRate {
+  instrumentID: number;
+  bid?: number;
+  ask?: number;
+  /** Instrument money → USD now (1 for a dollar instrument). */
+  conversionRateBid?: number;
+}
+
+/** One daily candle of `GET /market-data/instruments/{id}/history/candles/…/OneDay/…`. */
+export interface EtoroCandle {
+  fromDate: string;
+  close: number;
+}
+
+function isPositiveNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** Dollars per euro now: the middle of eToro's EUR/USD bid and ask (either alone when one is missing). */
+export function eurUsdMid(rate: Pick<EtoroRate, 'bid' | 'ask'> | undefined): number | undefined {
+  if (!rate) return undefined;
+  if (isPositiveNumber(rate.bid) && isPositiveNumber(rate.ask)) return (rate.bid + rate.ask) / 2;
+  return isPositiveNumber(rate.bid) ? rate.bid : isPositiveNumber(rate.ask) ? rate.ask : undefined;
+}
+
+/**
+ * The EUR/USD close of the last day on or before `date` (a weekend opening takes Friday's), or
+ * undefined when the history does not reach back that far — the caller then uses today's rate.
+ */
+export function eurUsdOn(candles: EtoroCandle[], date: Date): number | undefined {
+  if (Number.isNaN(date.getTime())) return undefined;
+  const day = date.toISOString().slice(0, 10);
+  let best: { day: string; close: number } | undefined;
+  let oldest: string | undefined;
+  for (const candle of candles) {
+    const candleDay = typeof candle.fromDate === 'string' ? candle.fromDate.slice(0, 10) : '';
+    if (!candleDay || !isPositiveNumber(candle.close)) continue;
+    if (!oldest || candleDay < oldest) oldest = candleDay;
+    if (candleDay <= day && (!best || candleDay > best.day)) best = { day: candleDay, close: candle.close };
+  }
+  // An opening before the first candle is outside the history, not «the first candle's day».
+  if (!best || !oldest || day < oldest) return undefined;
+  return best.close;
+}
+
+export interface EtoroEuroHolding {
+  instrumentId: number;
+  units: number;
+  /** Euro per unit at the openings' EUR/USD; undefined when an opening's dollar cost is unknown. */
+  averageCostEur?: number;
+  /** Euro per unit now (eToro's bid, converted to USD then to euro); undefined without a quote. */
+  priceEur?: number;
+  /** The instrument is quoted in dollars (its conversion to USD is 1). */
+  usdQuoted: boolean;
+}
+
+/**
+ * eToro's long, unleveraged openings summed per instrument and valued in euro. A short or a
+ * leveraged CFD is not a holding (`aggregateEtoroPositions`'s `skipped`). `costAtTodayRate` counts
+ * the openings whose cost could not be converted at their own day's rate (older than the history,
+ * or without the opening's conversion to USD): the report names them.
+ */
+export function etoroHoldingsInEur(
+  positions: EtoroPosition[],
+  rates: Map<number, EtoroRate>,
+  eurUsdToday: number,
+  history: EtoroCandle[]
+): { holdings: EtoroEuroHolding[]; skipped: number[]; costAtTodayRate: number } {
+  const { skipped } = aggregateEtoroPositions(positions);
+  const byId = new Map<number, { units: number; costEur: number; costKnown: boolean }>();
+  let costAtTodayRate = 0;
+  for (const p of positions) {
+    if (!p.isBuy || (p.leverage ?? 1) !== 1) continue;
+    const entry = byId.get(p.instrumentID) ?? { units: 0, costEur: 0, costKnown: true };
+    entry.units += p.units;
+    let conversion = p.openConversionRate;
+    let atToday = false;
+    if (!isPositiveNumber(conversion)) {
+      // The opening's conversion is missing: a dollar instrument's is 1, another's is unknown.
+      conversion = rates.get(p.instrumentID)?.conversionRateBid === 1 ? 1 : undefined;
+    }
+    const eurUsdAtOpen = p.openDateTime ? eurUsdOn(history, new Date(p.openDateTime)) : undefined;
+    if (eurUsdAtOpen === undefined) atToday = true;
+    if (isPositiveNumber(conversion) && isPositiveNumber(p.openRate)) {
+      entry.costEur += (p.units * p.openRate * conversion) / (eurUsdAtOpen ?? eurUsdToday);
+      if (atToday) costAtTodayRate += 1;
+    } else {
+      entry.costKnown = false;
+    }
+    byId.set(p.instrumentID, entry);
+  }
+  const holdings = [...byId.entries()].map(([instrumentId, { units, costEur, costKnown }]) => {
+    const rate = rates.get(instrumentId);
+    const priceEur =
+      rate && isPositiveNumber(rate.bid) && isPositiveNumber(rate.conversionRateBid) ? roundPrice((rate.bid * rate.conversionRateBid) / eurUsdToday) : undefined;
+    return {
+      instrumentId,
+      units: roundQuantity(units),
+      averageCostEur: costKnown && units > 0 ? roundPrice(costEur / units) : undefined,
+      priceEur,
+      usdQuoted: rate?.conversionRateBid === 1,
+    };
+  });
+  return { holdings, skipped, costAtTodayRate };
+}
+
+/** eToro's credit (USD) in euro at today's EUR/USD, to the cent. */
+export function etoroCashInEur(creditUsd: number, eurUsdToday: number): number {
+  return Math.round((creditUsd / eurUsdToday) * 100) / 100;
 }
 
 // ─── Consent ────────────────────────────────────────────────────────────────────────────────────

@@ -38,7 +38,7 @@ import type { BankSession, ExternalItem, SyncProvider, SyncRunReport, SyncSource
  *
  * Nothing comes from outside the APIs (the owner's rule, 2026-12-08): no exchange rate, no price
  * feed. A cash account outside the euro is refused, not converted; a Trading 212 position arrives
- * already valued in the account currency by the broker.
+ * already valued in the account currency by the broker, an eToro one in euro at eToro's EUR/USD.
  */
 
 const PROVIDER_NAME: Record<SyncProvider, string> = {
@@ -167,9 +167,17 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual', optio
   }
   if (isEtoroConfigured()) {
     try {
-      const { items: etoroItems, skippedLabels } = await readEtoro();
+      const { items: etoroItems, skippedLabels, eurUsd, costAtTodayRate } = await readEtoro();
       items.push(...etoroItems);
       readOk.etoro = true;
+      results.push({
+        sourceKey: 'etoro:cambio',
+        label: 'eToro — cambio',
+        status: 'unchanged',
+        detail:
+          `Valori in euro al cambio EUR/USD di eToro, ${eurUsd.toLocaleString('it-IT', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}; i costi al cambio del giorno d’apertura` +
+          (costAtTodayRate > 0 ? ` (${costAtTodayRate} ${costAtTodayRate === 1 ? 'apertura' : 'aperture'} fuori dallo storico: al cambio di oggi).` : '.'),
+      });
       for (const label of skippedLabels) {
         results.push({ sourceKey: `etoro:skipped:${label}`, label, status: 'skipped', detail: 'Posizione a leva o allo scoperto (CFD): non è un possesso, non viene scritta.' });
       }
@@ -224,9 +232,7 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual', optio
         continue;
       }
 
-      // A position: eToro does not name the quote currency, the bound instrument's is the one.
-      const positionItem = item && item.provider === 'etoro' ? { ...item, currency: asset.currency } : item;
-      const plan = planPositionUpdate(asset, positionItem);
+      const plan = planPositionUpdate(asset, item);
       if (plan.action === 'refuse') {
         results.push({ sourceKey: binding.sourceKey, label, status: 'error', detail: plan.reason });
         continue;
@@ -248,7 +254,7 @@ export async function runSync(ownerId: string, trigger: 'cron' | 'manual', optio
         );
       }
       // The broker's value per unit as the price of an instrument the app does not price itself.
-      const price = planPriceUpdate(asset, positionItem);
+      const price = planPriceUpdate(asset, item);
       if (price.action === 'write') {
         await adminDb.collection('assets').doc(asset.id).update({ currentPrice: price.currentPrice, lastPriceUpdate: new Date(), updatedAt: new Date() });
         notes.push(`prezzo ${formatAmount(asset.currentPrice ?? 0, asset.currency)} → ${formatAmount(price.currentPrice, asset.currency)}`);

@@ -85,8 +85,9 @@
 11. **Only the APIs, nothing from earlier projects** (2026-12-08, this fork). Every figure of the
     Collegamenti comes from Enable Banking, Trading 212 or eToro and is computed from what they
     return: no price feed, no exchange-rate service, no mapping, data or notes from any project the
-    owner built before. What the APIs cannot give in euro is refused with its reason, never
-    converted. A change that needs an outside source is proposed and asked, never added.
+    owner built before. A conversion uses the broker's own rate from its own API (Trading 212's
+    `walletImpact`, eToro's EUR/USD quote); what the APIs cannot give in euro is refused with its
+    reason. A change that needs an outside source is proposed and asked, never added.
 
 ---
 

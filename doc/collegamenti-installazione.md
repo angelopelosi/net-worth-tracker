@@ -104,7 +104,7 @@ Su Vercel: `ETORO_API_KEY`, `ETORO_USER_KEY`.
 3. **Abbinamenti → Posizioni**: per Trading 212 premi **«Crea e abbina tutti»** e conferma: crea in Patrimonio
    uno strumento per ogni posizione non ancora abbinata, con nome, ISIN e ticker presi dal broker, e li abbina.
    Le posizioni che hanno già uno strumento con lo stesso ISIN restano fuori: per quelle premi «Abbina …».
-   Per eToro scegli lo strumento a mano. Se hai lo stesso ETF su due broker, crea due strumenti, uno per broker.
+   Vale anche per eToro. Se hai lo stesso ETF su due broker, crea due strumenti, uno per broker.
 4. **Sincronizza ora** di nuovo: ora i saldi, le quantità, il costo medio e (per gli strumenti creati dal
    broker) il prezzo vengono scritti. Controlla la riga «Trading 212 — riscontro»: la somma delle posizioni
    deve coincidere con il valore investito che dichiara Trading 212.
@@ -119,7 +119,11 @@ Su Vercel: `ETORO_API_KEY`, `ETORO_USER_KEY`.
 - I saldi bancari sono quelli contabilizzati, non il «disponibile» (che può includere il fido).
 - Le posizioni Trading 212 arrivano già valorizzate in euro dal broker (costo medio e valore attuale, al suo
   cambio): un'azione americana mostra «quotato in USD», ma le cifre sono in euro.
-- Un conto in una valuta diversa dall'euro (la liquidità eToro è in dollari) viene **rifiutato**: per contarlo
+- **eToro** tiene il conto in dollari: liquidità e posizioni vengono convertite in euro con la quotazione
+  EUR/USD letta dalla stessa API di eToro, nessun cambio esterno. Il costo di ogni acquisto usa il cambio
+  del giorno in cui l'hai aperto, il valore quello di oggi. La riga «eToro — cambio» del resoconto dice il
+  cambio usato.
+- Un conto in una valuta diversa dall'euro che le API non convertono viene **rifiutato**: per contarlo
   in euro servirebbe un cambio da fonte esterna.
 - **Limite delle banche**: senza di te davanti, una banca concede al massimo 4 letture al giorno (PSD2). Il
   lavoro automatico ne usa una. «Sincronizza ora» invia i dati della tua connessione (indirizzo IP, browser)

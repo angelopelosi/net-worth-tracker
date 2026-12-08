@@ -83,6 +83,11 @@ export interface ExternalItem {
   brokerTicker?: string;
   /** position only: the currency the instrument is QUOTED in at the broker, for the page (the value is in `currency`). */
   instrumentCurrency?: string;
+  /**
+   * position only: the broker's own instrument type when the read carries it (eToro's
+   * `instrumentTypeID` as 'STOCK' / 'ETF' / 'CRYPTO'), for «Crea e abbina tutti».
+   */
+  brokerType?: string;
 }
 
 export type SyncResultStatus =

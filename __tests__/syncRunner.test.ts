@@ -54,7 +54,7 @@ vi.mock('@/lib/server/sync/brokers', () => ({
   isTrading212Configured: () => true,
   isEtoroConfigured: () => true,
   readTrading212: async () => ({ items: await t212(), accountCurrency: 'EUR', investmentsValue: t212Invested }),
-  readEtoro: () => etoro(),
+  readEtoro: async () => ({ eurUsd: 1.25, costAtTodayRate: 0, ...(await etoro()) }),
 }));
 
 let state: SyncState;
@@ -195,14 +195,26 @@ describe('runSync — brokers', () => {
     expect(createAssetTransaction.mock.calls[0][1]).toMatchObject({ assetId: 'etf1', type: 'adjustment', quantity: 0, pricePerUnit: 40 });
   });
 
-  it('reads an eToro position in the bound instrument’s currency', async () => {
+  it('writes an eToro position in euro and names eToro’s rate in the report', async () => {
+    state.bindings = [{ sourceKey: 'etoro:pos:1001', assetId: 'st1', kind: 'position', createdAt: new Date() }];
+    assets = [asset({ id: 'st1', type: 'stock', quantity: 0 })];
+    etoro = async () => ({ items: [{ sourceKey: 'etoro:pos:1001', provider: 'etoro', kind: 'position', label: 'Prova', currency: 'EUR', amount: 4, averagePrice: 100 }], skippedLabels: [] });
+
+    const report = await runSync('owner', 'manual');
+
+    expect(createAssetTransaction.mock.calls[0][1]).toMatchObject({ assetId: 'st1', quantity: 4, pricePerUnit: 100 });
+    expect(report.results.find((r) => r.sourceKey === 'etoro:cambio')?.detail).toMatch(/EUR\/USD di eToro, 1,2500/);
+  });
+
+  it('refuses an eToro position bound to an instrument kept in dollars', async () => {
     state.bindings = [{ sourceKey: 'etoro:pos:1001', assetId: 'st1', kind: 'position', createdAt: new Date() }];
     assets = [asset({ id: 'st1', type: 'stock', quantity: 0, currency: 'USD' })];
-    etoro = async () => ({ items: [{ sourceKey: 'etoro:pos:1001', provider: 'etoro', kind: 'position', label: 'Prova', currency: '', amount: 4, averagePrice: 150 }], skippedLabels: [] });
+    etoro = async () => ({ items: [{ sourceKey: 'etoro:pos:1001', provider: 'etoro', kind: 'position', label: 'Prova', currency: 'EUR', amount: 4, averagePrice: 100 }], skippedLabels: [] });
 
-    await runSync('owner', 'manual');
+    const report = await runSync('owner', 'manual');
 
-    expect(createAssetTransaction.mock.calls[0][1]).toMatchObject({ assetId: 'st1', quantity: 4, pricePerUnit: 150 });
+    expect(createAssetTransaction).not.toHaveBeenCalled();
+    expect(report.results.find((r) => r.sourceKey === 'etoro:pos:1001')?.status).toBe('error');
   });
 
   it('refuses a dollar cash account instead of converting it with a rate from outside', async () => {
