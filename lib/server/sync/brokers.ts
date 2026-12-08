@@ -71,6 +71,8 @@ interface T212Summary {
   currency?: string;
   cash?: { availableToTrade?: number; inPies?: number; reservedForOrders?: number };
   investments?: { currentValue?: number; totalCost?: number };
+  /** The broker's total for the account. */
+  totalValue?: number;
 }
 
 export interface Trading212Read {
@@ -78,6 +80,10 @@ export interface Trading212Read {
   accountCurrency: string;
   /** `investments.currentValue` of the summary: the broker's own total, for the cross-check. */
   investmentsValue?: number;
+  /** The cash the read carries (free, in pies, reserved for orders). */
+  cash: number;
+  /** `totalValue` of the summary: what the broker declares the account is worth. */
+  totalValue?: number;
 }
 
 /**
@@ -91,11 +97,12 @@ export async function readTrading212(): Promise<Trading212Read> {
   if (!Array.isArray(positions)) throw new BrokerError('Trading 212: elenco posizioni non valido');
 
   const accountCurrency = normalizeCurrencyCode(summary.currency ?? 'EUR');
+  const cash = t212CashOf(summary);
   const items: ExternalItem[] = [
-    { sourceKey: 't212:cash', provider: 'trading212', kind: 'cash', label: 'Trading 212 — liquidità', currency: accountCurrency, amount: t212CashOf(summary) },
+    { sourceKey: 't212:cash', provider: 'trading212', kind: 'cash', label: 'Trading 212 — liquidità', currency: accountCurrency, amount: cash },
     ...positions.map((p) => t212PositionToItem(p, accountCurrency)),
   ];
-  return { items, accountCurrency, investmentsValue: summary.investments?.currentValue };
+  return { items, accountCurrency, investmentsValue: summary.investments?.currentValue, cash, totalValue: summary.totalValue };
 }
 
 interface T212TradableInstrument {

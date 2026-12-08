@@ -491,6 +491,21 @@ export function t212Reconciliation(
   return { sum: rounded, reported: reportedInvestments, agrees: Math.abs(rounded - reportedInvestments) <= tolerance };
 }
 
+/**
+ * Trading 212's declared `totalValue` against its own cash and investments of the same summary call.
+ * A gap is money the broker counts that the read does not carry as cash (2026-12-08: the owner's
+ * Trading 212 card balance, to be confirmed): reported, never written, until its meaning is known.
+ */
+export function t212TotalCheck(
+  totalValue: number | undefined,
+  cash: number,
+  investmentsValue: number | undefined
+): { declared: number; ours: number; gap: number } | null {
+  if (totalValue === undefined || !Number.isFinite(totalValue) || investmentsValue === undefined || !Number.isFinite(investmentsValue)) return null;
+  const ours = Math.round((cash + investmentsValue) * 100) / 100;
+  return { declared: totalValue, ours, gap: Math.round((totalValue - ours) * 100) / 100 };
+}
+
 // ─── Instruments created from a broker's data ───────────────────────────────────────────────────
 
 export type BrokerInstrumentType = 'stock' | 'etf' | 'crypto';

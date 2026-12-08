@@ -26,6 +26,7 @@ import {
   t212PositionKey,
   t212PositionToItem,
   t212Reconciliation,
+  t212TotalCheck,
 } from '@/lib/utils/syncPlan';
 
 describe('pickBalance', () => {
@@ -406,5 +407,17 @@ describe('eToro in euro, at eToro’s own EUR/USD', () => {
     expect(etoroTypeName(6)).toBe('ETF');
     expect(etoroTypeName(10)).toBe('CRYPTO');
     expect(etoroTypeName(1)).toBeUndefined();
+  });
+});
+
+describe('t212TotalCheck', () => {
+  it('compares the declared total with cash + investments of the same summary', () => {
+    expect(t212TotalCheck(700, 100, 600)).toEqual({ declared: 700, ours: 700, gap: 0 });
+    expect(t212TotalCheck(720.5, 100, 600)).toEqual({ declared: 720.5, ours: 700, gap: 20.5 });
+  });
+
+  it('has nothing to say without both figures', () => {
+    expect(t212TotalCheck(undefined, 100, 600)).toBeNull();
+    expect(t212TotalCheck(700, 100, undefined)).toBeNull();
   });
 });
