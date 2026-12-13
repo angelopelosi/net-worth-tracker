@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { FileUp } from 'lucide-react';
 import { Tile } from '@/components/ui/tile';
+import { borsaItalianaListingUrl } from '@/lib/utils/borsaItalianaListing';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -14,6 +15,8 @@ import {
   prepareTrImport,
   runTrImport,
   trImportTotal,
+  trRepriceCount,
+  needsPriceSource,
   type TrImportProgress,
   type TrImportResult,
   type TrPreview,
@@ -50,7 +53,8 @@ function cashflowByCategory(preview: TrPreview): Array<{ label: string; count: n
 /**
  * «Trade Republic — importa l'export» (2026-12-13). Trade Republic has no API for securities: the
  * owner exports «Esportazione transazioni» from its app and loads it here. A preview shows what
- * becomes what — the held instruments with their euro ticker (editable), the Cashflow rows by
+ * becomes what — the held instruments with the source of their euro price (a Yahoo ticker, editable,
+ * or Borsa Italiana's page for what Yahoo quotes only in another currency), the Cashflow rows by
  * category, what is left out and why — and one confirmed click writes it. A later export adds only
  * the rows no note names yet (doc/guide/collegamenti.md § Trade Republic).
  */
@@ -109,7 +113,9 @@ export function TradeRepublicImport({ ownerId, assets }: { ownerId: string; asse
   const busy = prepare.isPending || run.isPending || undo.isPending;
   const newOps = preview ? preview.investments.instruments.reduce((s, i) => s + (preview.targets[i.isin].status === 'conflict' ? 0 : i.newOps.length), 0) : 0;
   const cashRows = preview?.expensePlan.validRows.length ?? 0;
-  const nothingNew = preview !== null && newOps === 0 && cashRows === 0 && !preview.investments.instruments.some((i) => preview.targets[i.isin].status === 'new');
+  const reprice = preview ? trRepriceCount(preview) : 0;
+  const nothingNew =
+    preview !== null && newOps === 0 && cashRows === 0 && reprice === 0 && !preview.investments.instruments.some((i) => preview.targets[i.isin].status === 'new');
 
   return (
     <Tile eyebrow="Trade Republic — importa l'export">
@@ -169,7 +175,23 @@ export function TradeRepublicImport({ ownerId, assets }: { ownerId: string; asse
                       <td className="py-1.5 pr-3">
                         {i.zeroValue ? (
                           <span className="text-muted-foreground">nessuno: valore zero</span>
-                        ) : target.status === 'new' ? (
+                        ) : needsPriceSource(target) && preview.borsaItaliana[i.isin] ? (
+                          <div>
+                            <div>Borsa Italiana</div>
+                            <div className="text-[11px] text-muted-foreground">
+                              oggi {euro.format(preview.borsaItaliana[i.isin].price)} ·{' '}
+                              <a
+                                className="underline underline-offset-2"
+                                href={borsaItalianaListingUrl(i.isin, preview.borsaItaliana[i.isin].segment) ?? undefined}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label={`Pagina di ${i.name} su Borsa Italiana`}
+                              >
+                                pagina
+                              </a>
+                            </div>
+                          </div>
+                        ) : needsPriceSource(target) ? (
                           <Input
                             className="h-8 w-32"
                             value={tickers[i.isin] ?? ''}
@@ -186,6 +208,9 @@ export function TradeRepublicImport({ ownerId, assets }: { ownerId: string; asse
                         {target.status === 'new' && <Badge variant="secondary">nuovo · {i.newOps.length} operazioni</Badge>}
                         {target.status === 'existing' &&
                           (i.newOps.length > 0 ? <Badge variant="secondary">+{i.newOps.length} operazioni</Badge> : <span className="text-muted-foreground">già importato</span>)}
+                        {target.status === 'existing' && target.reprice && (
+                          <div className="text-[11px] text-muted-foreground">collego il prezzo</div>
+                        )}
                         {target.status === 'conflict' && (
                           <span className="text-muted-foreground">saltato: l&apos;ISIN è già di «{target.assetName}»</span>
                         )}
@@ -231,7 +256,8 @@ export function TradeRepublicImport({ ownerId, assets }: { ownerId: string; asse
             <p className="text-[13px]">Niente di nuovo da importare: questo export è già tutto nell&apos;app.</p>
           ) : confirming ? (
             <div className="flex flex-wrap items-center gap-2 text-[13px]">
-              Registro {newOps} {newOps === 1 ? 'operazione' : 'operazioni'} e {cashRows} {cashRows === 1 ? 'riga' : 'righe'} di Cashflow?
+              Registro {newOps} {newOps === 1 ? 'operazione' : 'operazioni'} e {cashRows} {cashRows === 1 ? 'riga' : 'righe'} di Cashflow
+              {reprice > 0 && `, e collego il prezzo di ${reprice} ${reprice === 1 ? 'titolo già importato' : 'titoli già importati'}`}?
               <Button
                 size="sm"
                 disabled={busy}
@@ -271,6 +297,8 @@ export function TradeRepublicImport({ ownerId, assets }: { ownerId: string; asse
           <p>
             Creati {result.instrumentsCreated} strumenti, registrate {result.opsWritten} operazioni nel Registro e {result.cashflowRows} righe nel
             Cashflow.
+            {result.instrumentsRepriced > 0 &&
+              ` Collegato il prezzo di ${result.instrumentsRepriced} ${result.instrumentsRepriced === 1 ? 'titolo già importato' : 'titoli già importati'}: ora si aggiorna da solo.`}
           </p>
           {result.importBatchId && (
             <Button className="mt-2" size="sm" variant="outline" disabled={busy} onClick={() => undo.mutate(result.importBatchId!)}>

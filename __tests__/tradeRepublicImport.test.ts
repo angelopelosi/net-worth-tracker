@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bestEurListing,
   categoryForMcc,
   eurListingCandidates,
+  fxSymbolToEur,
+  isMainEurListing,
   isNotSpendingMcc,
+  listingSearchNames,
+  priceInEur,
+  verifiedEurListings,
   parseTradeRepublicCsv,
   planTrCashflow,
   planTrInvestments,
@@ -202,6 +208,57 @@ describe('eurListingCandidates', () => {
     ).toEqual(['TEST.DE', 'TEST.MI']);
     expect(eurListingCandidates([{ symbol: 'TEST', exchange: 'NYQ' }])).toEqual([]);
   });
+
+  it('never takes SIX, which quotes in francs or dollars, and puts the German regional venues last', () => {
+    expect(
+      eurListingCandidates([
+        { symbol: 'TEST.SW', exchange: 'EBS' },
+        { symbol: 'TEST.SG', exchange: 'STU' },
+        { symbol: 'TEST.PA', exchange: 'PAR' },
+      ])
+    ).toEqual(['TEST.PA', 'TEST.SG']);
+    expect(isMainEurListing([{ symbol: 'TEST.PA', exchange: 'PAR' }], 'TEST.PA')).toBe(true);
+    expect(isMainEurListing([{ symbol: 'TEST.SG', exchange: 'STU' }], 'TEST.SG')).toBe(false);
+  });
+});
+
+describe('a euro listing found by name', () => {
+  it('searches the long and short name, each also without its punctuation', () => {
+    expect(listingSearchNames({ longname: 'Test, Inc.', shortname: 'Test, Inc.' })).toEqual(['Test Inc', 'Test, Inc.']);
+    expect(listingSearchNames({ shortname: 'TEST FUND' })).toEqual(['TEST FUND']);
+    expect(listingSearchNames({})).toEqual([]);
+  });
+
+  it('turns the primary price into euro, London pence into pounds first', () => {
+    expect(fxSymbolToEur('USD')).toBe('USDEUR=X');
+    expect(fxSymbolToEur('GBp')).toBe('GBPEUR=X');
+    expect(fxSymbolToEur('EUR')).toBeNull();
+    expect(priceInEur(100, 'USD', 0.9)).toBeCloseTo(90);
+    expect(priceInEur(1000, 'GBp', 1.2)).toBeCloseTo(12);
+  });
+
+  it('keeps only a candidate in euro whose price matches the primary, best market first', () => {
+    const primary = { symbol: 'TEST', exchange: 'NMS', currency: 'USD', price: 100 };
+    expect(
+      verifiedEurListings(
+        primary,
+        [
+          { symbol: 'TEST.F', exchange: 'FRA', currency: 'EUR', price: 91 },
+          { symbol: 'TEST.DE', exchange: 'GER', currency: 'EUR', price: 89 },
+          { symbol: 'OTHER.DE', exchange: 'GER', currency: 'EUR', price: 40 },
+          { symbol: 'TEST.AS', exchange: 'AMS', currency: 'USD', price: 100 },
+        ],
+        0.9
+      )
+    ).toEqual(['TEST.DE', 'TEST.F']);
+    expect(verifiedEurListings({ ...primary, price: undefined }, [{ symbol: 'TEST.DE', exchange: 'GER', currency: 'EUR', price: 90 }], 0.9)).toEqual([]);
+  });
+
+  it('picks the best market among several listings', () => {
+    expect(bestEurListing([{ symbol: 'TEST.SG', exchange: 'STU' }, { symbol: 'TEST.DE', exchange: 'GER' }])).toBe('TEST.DE');
+    expect(bestEurListing([{ symbol: 'TEST.SW', exchange: 'EBS' }])).toBeNull();
+    expect(bestEurListing([])).toBeNull();
+  });
 });
 
 describe('Cashflow rows', () => {
@@ -272,5 +329,13 @@ describe('trInstrumentFormData', () => {
 
   it('never prices a right worth nothing', () => {
     expect(trInstrumentFormData({ ...base, zeroValue: true, lastPriceEur: 0 }, 'TEST.DE')).toMatchObject({ currentPrice: 0, autoUpdatePrice: false, isLiquid: false });
+    expect(trInstrumentFormData({ ...base, zeroValue: true, lastPriceEur: 0 }, null, { segment: 'etf', price: 100 })).not.toHaveProperty('priceSource');
+  });
+
+  it('prices on Borsa Italiana’s page from today’s price, keeping the Yahoo symbol as ticker', () => {
+    const data = trInstrumentFormData(base, 'TEST.L', { segment: 'etf', price: 110 });
+    expect(data).toMatchObject({ ticker: 'TEST.L', currentPrice: 110, autoUpdatePrice: true, priceSource: 'borsaItaliana', borsaItalianaSegment: 'etf' });
+    expect(trInstrumentFormData(base, null, { segment: 'azioni', price: 90 })).toMatchObject({ ticker: 'IE00TEST0001', autoUpdatePrice: true, priceSource: 'borsaItaliana' });
+    expect(trInstrumentFormData(base, 'TEST.DE')).not.toHaveProperty('priceSource');
   });
 });

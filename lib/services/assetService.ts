@@ -291,6 +291,40 @@ export async function updateAsset(
 export type AssetMetadataFormData = Omit<AssetFormData, 'quantity' | 'averageCost'>;
 
 /**
+ * Where an instrument's price comes from, set apart from every other field (2026-12-13): the
+ * Trade Republic import linking a holding it created without a price source. `updateAsset` and
+ * `updateAssetMetadata` clear `averageCost`/`taxRate`/`displayTicker` absent from a partial payload,
+ * so neither serves here. Borsa Italiana: `priceSource` + `borsaItalianaSegment` and the page's
+ * price; Yahoo: the ticker, the Borsa Italiana fields removed. Either way the price updates itself
+ * from then on, and a mark of a refused quote goes.
+ */
+export async function setAssetPriceSource(
+  assetId: string,
+  source:
+    | { kind: 'yahoo'; ticker: string }
+    | { kind: 'borsaItaliana'; ticker: string; segment: NonNullable<Asset['borsaItalianaSegment']>; price: number }
+): Promise<void> {
+  const assetRef = doc(db, ASSETS_COLLECTION, assetId);
+  const existingAsset = await getDoc(assetRef);
+  const now = new Date();
+  const updates: Record<string, unknown> =
+    source.kind === 'borsaItaliana'
+      ? {
+          ticker: source.ticker,
+          autoUpdatePrice: true,
+          priceSource: 'borsaItaliana',
+          borsaItalianaSegment: source.segment,
+          currentPrice: source.price,
+          lastPriceUpdate: now,
+          lastQuoteAt: now,
+        }
+      : { ticker: source.ticker, autoUpdatePrice: true, priceSource: deleteField(), borsaItalianaSegment: deleteField() };
+  await updateDoc(assetRef, { ...updates, quoteCurrencyMismatch: deleteField(), updatedAt: now });
+  const userId = existingAsset.data()?.userId;
+  if (userId) await invalidateDashboardOverviewSummary(userId, 'asset_updated');
+}
+
+/**
  * Update an asset WITHOUT touching the ledger-derived fields.
  *
  * For LEDGER_ASSET_TYPES (stock/etf/bond/crypto/commodity) `quantity`/`averageCost` are derived by

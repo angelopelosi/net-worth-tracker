@@ -1,21 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import YahooFinance from 'yahoo-finance2';
 import { requireSyncOwner, syncErrorResponse } from '@/lib/server/sync/syncAuth';
-import { eurListingCandidates, type YahooSearchQuote } from '@/lib/utils/tradeRepublicImport';
+import { findTrPriceListing, type TrPriceListing } from '@/lib/server/sync/trTickerLookup';
+import { findBorsaItalianaListing } from '@/lib/services/borsaItalianaListingService';
 
 export const maxDuration = 60;
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 const ISIN = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
+/** Lookups at a time: each one is a few calls to Yahoo and up to three pages of Borsa Italiana. */
+const CONCURRENCY = 6;
 
 /**
  * GET /api/sync/trade-republic/tickers?userId=…&isins=IE00B4L5Y983,…
  *
- * For «Importa da Trade Republic»: the Yahoo ticker of each ISIN's listing in EURO (Xetra first,
- * then Milano and the other euro markets — `eurListingCandidates`), so the evening price job can
- * price the instrument in the money Trade Republic trades it in. `null` when Yahoo has no euro
- * listing: the page then keeps the last trade's price as a manual one. Read-only, owner-gated; the
- * owner accepted Yahoo as the price source of instruments without an API (decision of 2026-12-09).
+ * For «Importa da Trade Republic»: where each ISIN's price in EURO will come from
+ * (`findTrPriceListing`): a Yahoo euro listing, else Borsa Italiana's page (`borsaItaliana`, with
+ * the Yahoo symbol kept as ticker), else a Yahoo euro line checked by price. Neither: `null`, and
+ * the page keeps the last trade's price as a manual one. Read-only, owner-gated; the owner accepted
+ * Yahoo and Borsa Italiana as the price sources of instruments without an API (2026-12-09, 2026-12-13).
  */
 export async function GET(request: NextRequest) {
   try {
@@ -24,16 +27,23 @@ export async function GET(request: NextRequest) {
       .filter((s) => ISIN.test(s))
       .slice(0, 60);
     const tickers: Record<string, string | null> = {};
-    for (const isin of isins) {
-      try {
-        const result = (await yahooFinance.search(isin, { quotesCount: 10, newsCount: 0 })) as { quotes?: YahooSearchQuote[] };
-        tickers[isin] = eurListingCandidates(result.quotes ?? [])[0] ?? null;
-      } catch (error) {
-        console.warn('[sync/trade-republic] ticker search failed', isin, error);
-        tickers[isin] = null;
+    const borsaItaliana: Record<string, NonNullable<TrPriceListing['borsaItaliana']>> = {};
+    let next = 0;
+    const worker = async () => {
+      while (next < isins.length) {
+        const isin = isins[next++];
+        try {
+          const listing = await findTrPriceListing(yahooFinance, isin, findBorsaItalianaListing);
+          tickers[isin] = listing.ticker;
+          if (listing.borsaItaliana) borsaItaliana[isin] = listing.borsaItaliana;
+        } catch (error) {
+          console.warn('[sync/trade-republic] ticker search failed', isin, error instanceof Error ? error.message : error);
+          tickers[isin] = null;
+        }
       }
-    }
-    return NextResponse.json({ tickers });
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, isins.length) }, worker));
+    return NextResponse.json({ tickers, borsaItaliana });
   } catch (error) {
     return syncErrorResponse(error, 'GET /api/sync/trade-republic/tickers');
   }

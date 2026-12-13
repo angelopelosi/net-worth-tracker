@@ -6,10 +6,12 @@ import {
   shouldUpdatePrice,
 } from '@/lib/services/yahooFinanceService';
 import { getBondPriceByIsin } from '@/lib/services/borsaItalianaBondScraperService';
+import { getBorsaItalianaListingQuote } from '@/lib/services/borsaItalianaListingService';
 import { convertToEur } from '@/lib/services/currencyConversionService';
 import { resolveBondPrice } from '@/lib/utils/bondPricing';
 import { latestIndexationCoefficient, resolveInflationIndexation } from '@/lib/utils/couponUtils';
 import { quoteCurrencyDiffers } from '@/lib/utils/quoteFreshness';
+import { isBorsaItalianaSegment } from '@/lib/utils/borsaItalianaListing';
 import { Asset } from '@/types/assets';
 
 /**
@@ -118,11 +120,26 @@ export async function updateUserAssetPrices(
         asset.isin.trim().length > 0
     );
 
+    // Priced on Borsa Italiana's own page (2026-12-13, `Asset.priceSource`): an ETF, an ETC or a
+    // share Yahoo quotes only in another currency or not at all. The page quotes in euro, so only an
+    // instrument recorded in euro goes there; any other stays on Yahoo by its ticker.
+    const borsaItalianaPriced = updatableAssets.filter(
+      (asset): asset is Asset & { isin: string; borsaItalianaSegment: NonNullable<Asset['borsaItalianaSegment']> } =>
+        asset.priceSource === 'borsaItaliana' &&
+        !(asset.type === 'bond' && asset.assetClass === 'bonds') &&
+        typeof asset.isin === 'string' &&
+        asset.isin.trim().length > 0 &&
+        isBorsaItalianaSegment(asset.borsaItalianaSegment) &&
+        (asset.currency ?? 'EUR').toUpperCase() === 'EUR'
+    );
+    const borsaItalianaIds = new Set(borsaItalianaPriced.map((asset) => asset.id));
+
     const otherAssets = updatableAssets.filter((asset) =>
-      !(asset.type === 'bond' && asset.assetClass === 'bonds' && asset.isin)
+      !(asset.type === 'bond' && asset.assetClass === 'bonds' && asset.isin) && !borsaItalianaIds.has(asset.id)
     );
 
     console.log(`[Price Update] Bonds with ISIN: ${bondsWithIsin.length}`);
+    console.log(`[Price Update] Borsa Italiana pages: ${borsaItalianaPriced.length}`);
     console.log(`[Price Update] Other assets: ${otherAssets.length}`);
 
     // Track results
@@ -183,6 +200,32 @@ export async function updateUserAssetPrices(
       } catch (error) {
         console.error(`[Bond Update] Error updating ${bond.ticker}:`, error);
         failed.push(bond.ticker);
+      }
+    }
+
+    // ETFs, ETCs and shares priced on Borsa Italiana: their page's last price, in euro, at the
+    // time the page gives («Ultimo Contratto»). A page that does not answer leaves the price as it was.
+    for (const asset of borsaItalianaPriced) {
+      const label = asset.ticker?.trim() || asset.isin;
+      try {
+        const quote = await getBorsaItalianaListingQuote(asset.isin, asset.borsaItalianaSegment);
+        if (!quote || quote.price === null || !(quote.price > 0)) {
+          failed.push(label);
+          console.warn(`[Price Update] ${label}: Borsa Italiana (${asset.borsaItalianaSegment}) gave no price`);
+          continue;
+        }
+        const now = new Date();
+        await adminDb.collection('assets').doc(asset.id).update({
+          currentPrice: quote.price,
+          lastPriceUpdate: now,
+          lastQuoteAt: quote.tradedAt ?? now,
+          quoteCurrencyMismatch: FieldValue.delete(),
+          updatedAt: now,
+        });
+        updated.push(`${label} (BI)`);
+      } catch (error) {
+        console.error(`[Price Update] ${label}: Borsa Italiana update failed`, error);
+        failed.push(label);
       }
     }
 

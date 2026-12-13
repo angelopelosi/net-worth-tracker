@@ -45,6 +45,10 @@ vi.mock('@/lib/services/yahooFinanceService', () => ({
   shouldUpdatePrice: () => true,
 }));
 vi.mock('@/lib/services/borsaItalianaBondScraperService', () => ({ getBondPriceByIsin: vi.fn() }));
+const getBorsaItalianaListingQuote = vi.fn();
+vi.mock('@/lib/services/borsaItalianaListingService', () => ({
+  getBorsaItalianaListingQuote: (isin: string, segment: string) => getBorsaItalianaListingQuote(isin, segment),
+}));
 vi.mock('@/lib/services/currencyConversionService', () => ({ convertToEur: vi.fn(async (price: number) => price * 0.9) }));
 
 import { updateUserAssetPrices } from '@/lib/helpers/priceUpdater';
@@ -69,6 +73,7 @@ beforeEach(() => {
   quotes.clear();
   updates.length = 0;
   getMultipleQuotes.mockClear();
+  getBorsaItalianaListingQuote.mockReset();
 });
 
 describe('updateUserAssetPrices — the tickers sent to Yahoo', () => {
@@ -205,5 +210,45 @@ describe('updateUserAssetPrices — the time of the quote', () => {
     const payload = payloadOf('alfa');
     expect(payload?.lastQuoteAt).not.toBeInstanceOf(Date);
     expect(typeof payload?.lastQuoteAt).toBe('object');
+  });
+});
+
+/**
+ * Borsa Italiana's page (2026-12-13): an instrument with `priceSource: 'borsaItaliana'` takes the
+ * page's price in euro at the page's time, and its ticker — a Yahoo symbol in another currency —
+ * never reaches Yahoo. Mutation that turns it red: drop `borsaItalianaIds` from the Yahoo filter.
+ */
+describe('updateUserAssetPrices — Borsa Italiana pages', () => {
+  const onPage = (id: string, overrides: Record<string, unknown> = {}) =>
+    etf(id, { ticker: 'TEST.L', isin: 'IE00TEST0001', priceSource: 'borsaItaliana', borsaItalianaSegment: 'etf', ...overrides });
+
+  it('prices from the page, in euro, at the trade’s time, and never asks Yahoo', async () => {
+    assetDocs.push(onPage('p1'), etf('y1'));
+    const tradedAt = new Date('2026-12-11T16:23:47Z');
+    getBorsaItalianaListingQuote.mockResolvedValue({ price: 110, tradedAt, name: 'Prova' });
+
+    const result = await updateUserAssetPrices('u1');
+
+    expect(getBorsaItalianaListingQuote).toHaveBeenCalledWith('IE00TEST0001', 'etf');
+    expect(getMultipleQuotes.mock.calls.flatMap((call) => call[0])).not.toContain('TEST.L');
+    expect(payloadOf('p1')).toMatchObject({ currentPrice: 110, lastQuoteAt: tradedAt });
+    expect(payloadOf('p1')).not.toHaveProperty('currency');
+    expect(result.updated).toBe(2);
+  });
+
+  it('leaves the price as it was when the page gives none, and names the instrument', async () => {
+    assetDocs.push(onPage('p2'));
+    getBorsaItalianaListingQuote.mockResolvedValue(null);
+    const result = await updateUserAssetPrices('u1');
+    expect(payloadOf('p2')).toBeUndefined();
+    expect(result.failed).toEqual(['TEST.L']);
+  });
+
+  it('keeps on Yahoo an instrument recorded in another currency than the page’s euro', async () => {
+    assetDocs.push(onPage('p3', { currency: 'USD', ticker: 'TEST' }));
+    quotes.set('TEST', { ticker: 'TEST', price: 50, currency: 'USD' });
+    await updateUserAssetPrices('u1');
+    expect(getBorsaItalianaListingQuote).not.toHaveBeenCalled();
+    expect(getMultipleQuotes.mock.calls.flatMap((call) => call[0])).toContain('TEST');
   });
 });
