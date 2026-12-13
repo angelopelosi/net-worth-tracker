@@ -14,6 +14,14 @@ Moved here from `CLAUDE.md` → *Key Files* on 2026-09-19.
 
 ## Asset Pricing, FX and Assets
 
+- **Some instruments are priced on Borsa Italiana's own page** (2026-12-13, `Asset.priceSource: 'borsaItaliana'` +
+  `borsaItalianaSegment`, written by the Trade Republic import — doc/guide/collegamenti.md § Trade Republic): an ETF,
+  an ETC or a share Yahoo quotes only in another currency or not at all. The job reads
+  `/borsa/{etf|etc-etn|azioni}/scheda/{ISIN}.html` (`getBorsaItalianaListingQuote`), writes the head's price in euro
+  and `lastQuoteAt` = the page's «Ultimo Contratto» (Italian time), and never sends the instrument's ticker to Yahoo —
+  the ticker stays a Yahoo symbol in another currency (`IWDA.L`, `TSLA`) for the Esposizione. Only an instrument
+  recorded in euro goes there; a page that does not answer leaves the price and names the instrument in `failed`.
+  The form does not show the source and keeps it on a save.
 - **The price job never changes an instrument's currency, and every price carries the market's time** (2026-12-07,
   `lib/helpers/priceUpdater.ts`). The currency is the owner's pick or the one the operations are recorded in; a quote in
   ANOTHER currency (pence read as pounds first) is a wrong ticker — the same fund's line on another exchange — so the job

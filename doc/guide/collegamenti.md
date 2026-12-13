@@ -110,11 +110,43 @@ reads it in the browser and writes through the app's own services.
   cost (the CVR of a merger, asset class SYNTHETIC) is a buy at zero and stays a title worth zero,
   never priced. Only the positions still held are imported; one sold out is counted and left (its
   ISIN may live at another broker, and `isinContinuity` refuses a second instrument with it).
-- **Instruments**: new, empty, in EUR (Trade Republic trades in euro), priced by Yahoo through the
-  ticker of the ISIN's EURO listing (`/api/sync/trade-republic/tickers`, Xetra first, then Milano
-  and the other euro markets), editable in the preview. Without one the last trade's price stays as
-  a manual price. An ISIN already held by an instrument with no Trade Republic rows in its ledger
-  (another broker's) is skipped, named in the preview.
+- **Instruments**: new, empty, in EUR (Trade Republic trades in euro). The source of each price
+  (`/api/sync/trade-republic/tickers` → `findTrPriceListing` in `lib/server/sync/trTickerLookup.ts`),
+  shown in the preview:
+  1. **Yahoo, by a euro listing the ISIN's own search finds on a main market** (`STLAM.MI`,
+     `VJPA.DE`, `MEUD.PA`), quoted in euro — `EXCH.AS` quotes in dollars on a euro market and is
+     dropped. The ticker is editable in the preview.
+  2. **Otherwise Borsa Italiana's own page, by ISIN** (the owner's choice of 2026-12-13: «per i
+     titoli che non riesci a tracciare collegali tramite Borsaitaliana.it», also for what Yahoo finds
+     only in dollars): an ETF/ETC of ETFplus or a share of MTA/GEM, in euro
+     (`lib/services/borsaItalianaListingService.ts`). The instrument is written with
+     `priceSource: 'borsaItaliana'` + `borsaItalianaSegment` and today's price from the page; the
+     evening job reads the page from then on (doc/guide/patrimonio.md § price job). The Yahoo symbol
+     found (`IWDA.L`, `TSLA`) stays the ticker, for the Esposizione, never for the price. When Yahoo
+     has the primary listing the page's price must match it in euro within 6% (a line quoted in
+     another currency would not). Yahoo's search by ISIN mostly finds the PRIMARY listing only, so
+     this is the common case for funds listed in London and for US shares.
+  3. **Otherwise a Yahoo euro line checked by price**: a regional one of the ISIN (`….SG`) or one
+     found by the primary's long and short name, also without punctuation («Tesla Inc» finds
+     `TL0.DE`, «Tesla, Inc.» does not), counted only within 5% of the primary's price in euro at
+     Yahoo's rate (`verifiedEurListings`) — never another class or company by its name. The German
+     regional venues (`.F`, `.SG`) come last; SIX (`EBS`) is not a euro market.
+  Without any, the last trade's price stays as a manual price. On the owner's export of 2026-12-13:
+  10 holdings on Yahoo, 11 on Borsa Italiana, none left by hand. An ISIN already held by an
+  instrument with no Trade Republic rows in its ledger (another broker's) is skipped, named in the
+  preview.
+- **A price linked later**: an instrument an earlier import created with no price source
+  (`autoUpdatePrice: false`, no `priceSource` — the owner's first import of 2026-12-13 ran before
+  the lookup was fixed, its holdings on the last trade's price) is `reprice: true` in its target. Loading
+  the same export again finds its source like a new one's, shows «collego il prezzo», and «Importa»
+  writes only the source (`setAssetPriceSource` in `lib/services/assetService.ts` — NOT
+  `updateAsset`/`updateAssetMetadata`, which clear a ledger instrument's `averageCost` left out of a
+  partial payload). An instrument whose price the owner set by hand afterwards
+  (`autoUpdatePrice: true`) is left alone. After any instrument is created or linked, the import
+  asks `/api/prices/update` once, so every price is today's at once.
+- **Yahoo read without its schema check** (`validateResult: false`): on 2026-12-13 every search
+  failed yahoo-finance2 3.14's validation (`typeDisp: "Equity"` where it wants `"equity"`) and no
+  ISIN found a ticker. The few fields read are checked where they are used.
 - **Cashflow**: every card payment a spending row in the category of its merchant code
   (`categoryForMcc`, «Altro» when unknown), a positive card row a refund («Rimborsi», income), the
   interest net of its tax («Interessi»), saveback and stockperk («Bonus»). A card payment to a
@@ -129,8 +161,8 @@ reads it in the browser and writes through the app's own services.
   ledger API, so the server's replay checks each; a refused row stops that instrument (a later row
   would replay on a wrong history), never the others.
 - The rules of «solo API» (WORKFLOW rule 11) hold for the bank and broker sync; this import reads
-  the broker's own file, and its prices come from Yahoo like any instrument without an API (the
-  owner's decision of 2026-12-09).
+  the broker's own file, and its prices come from Yahoo or Borsa Italiana like any instrument
+  without an API (the owner's decisions of 2026-12-09 and 2026-12-13).
 
 ## Schedule
 
@@ -152,7 +184,7 @@ counts as unattended — past four a day the bank answers `HUB046`.
 - `lib/server/sync/syncRunner.ts` — the pass; `__tests__/syncRunner.test.ts`.
 - `lib/server/sync/syncStore.ts`, `syncAuth.ts` — the documents and the gate.
 - `app/api/sync/{state,banks,bank/start,bank/callback,bank/session,bindings,run,trading212/instruments,trade-republic/tickers}`, `app/api/cron/sync-accounts`.
-- `lib/utils/tradeRepublicImport.ts`, `lib/services/tradeRepublicImportService.ts`, `components/sync/TradeRepublicImport.tsx` — the Trade Republic export.
+- `lib/utils/tradeRepublicImport.ts`, `lib/services/tradeRepublicImportService.ts`, `components/sync/TradeRepublicImport.tsx` — the Trade Republic export; `lib/server/sync/trTickerLookup.ts` — the source of its prices (`__tests__/trTickerLookup.test.ts`); `lib/utils/borsaItalianaListing{,Page}.ts` + `lib/services/borsaItalianaListingService.ts` — Borsa Italiana's instrument pages (`__tests__/borsaItalianaListing.test.ts`).
 - `app/dashboard/collegamenti/page.tsx`, `components/sync/CollegamentiView.tsx`.
 - Navigation: `collegamentiNavItem` in the account menus and the tablet rail, NOT in `secondaryHrefs`
   (held equal to the perf benchmark and the first-screen census, which this page does not join).

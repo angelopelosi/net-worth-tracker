@@ -119,10 +119,14 @@ esporti tu.
    transazioni** e salva il file CSV.
 2. Sul sito, **Collegamenti → «Trade Republic — importa l'export»** → scegli il file.
 3. Controlla l'anteprima: i titoli che possiedi con quote e investito, il ticker di Yahoo da cui arriverà il
-   prezzo (quotazione in euro; puoi correggerlo o lasciarlo vuoto per un prezzo a mano), le righe del
+   prezzo in euro (per esempio `NEXI.MI`; puoi correggerlo, o lasciarlo vuoto per tenere il prezzo
+   dell'ultima operazione senza aggiornarlo) oppure **Borsa Italiana**, per i titoli che Yahoo quota
+   solo in dollari o non trova (il prezzo di oggi e il link alla pagina), le righe del
    Cashflow per categoria e cosa resta fuori (ricariche verso broker, dividendi, bonifici).
 4. **Importa → Conferma.** Con molte operazioni ci vuole qualche minuto: tieni aperta la pagina.
 5. Quando compri o spendi ancora, rifai l'export e ricaricalo: entrano solo le operazioni nuove.
+6. Se un titolo importato prima è rimasto con il prezzo fermo (nessuna fonte trovata allora), ricaricando
+   l'export l'anteprima lo segna «collego il prezzo»: **Importa → Conferma** collega solo il prezzo.
 
 Le righe del Cashflow si tolgono in un colpo con «Annulla le righe del Cashflow», subito dopo l'import.
 

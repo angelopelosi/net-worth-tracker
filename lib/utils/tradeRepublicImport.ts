@@ -11,6 +11,7 @@
  */
 import Papa from 'papaparse';
 import type { RawRow } from '@/types/expenseImport';
+import type { BorsaItalianaSegment } from '@/lib/utils/borsaItalianaListing';
 
 // ─── The export ─────────────────────────────────────────────────────────────────────────────────
 
@@ -295,17 +296,100 @@ export interface YahooSearchQuote {
   symbol?: string;
   exchange?: string;
   quoteType?: string;
+  longname?: string;
+  shortname?: string;
 }
 
-/** Exchanges quoting in euro, in the order a Trade Republic holding is best priced. */
-const EUR_EXCHANGES = ['GER', 'MIL', 'AMS', 'PAR', 'BRU', 'MCE', 'LIS', 'VIE', 'HEL', 'FRA', 'STU', 'MUN', 'DUS', 'BER', 'HAM', 'EBS'];
+/**
+ * Exchanges quoting in euro, in the order a Trade Republic holding is best priced: the main euro
+ * markets first, then the German regional venues (Frankfurt, Stuttgart, …), thinner but present for
+ * almost every foreign share. SIX (`EBS`) is NOT here: it quotes in francs or dollars.
+ */
+const MAIN_EUR_EXCHANGES = ['GER', 'MIL', 'AMS', 'PAR', 'BRU', 'MCE', 'LIS', 'VIE', 'HEL', 'ISE'];
+const EUR_EXCHANGES = [...MAIN_EUR_EXCHANGES, 'FRA', 'STU', 'MUN', 'DUS', 'BER', 'HAM', 'HAN'];
+
+/** A quote of a candidate listing, as the lookup reads it. */
+export interface ListingQuote {
+  symbol: string;
+  exchange?: string;
+  currency?: string;
+  price?: number;
+}
+
+function eurRank(exchange: string | undefined): number {
+  const rank = exchange ? EUR_EXCHANGES.indexOf(exchange) : -1;
+  return rank < 0 ? Number.POSITIVE_INFINITY : rank;
+}
 
 /** The candidates in euro, best first: Xetra, then Milano, then the other euro markets. */
 export function eurListingCandidates(quotes: YahooSearchQuote[]): string[] {
   return quotes
     .filter((q) => q.symbol && q.exchange && EUR_EXCHANGES.includes(q.exchange) && q.quoteType !== 'OPTION' && q.quoteType !== 'FUTURE')
-    .sort((a, b) => EUR_EXCHANGES.indexOf(a.exchange!) - EUR_EXCHANGES.indexOf(b.exchange!))
+    .sort((a, b) => eurRank(a.exchange) - eurRank(b.exchange))
     .map((q) => q.symbol!);
+}
+
+/** True when the listing is on a main euro market — not worth looking further. */
+export function isMainEurListing(quotes: YahooSearchQuote[], symbol: string | undefined): boolean {
+  const exchange = quotes.find((q) => q.symbol === symbol)?.exchange;
+  return !!exchange && MAIN_EUR_EXCHANGES.includes(exchange);
+}
+
+/**
+ * The names to search a listing by when its ISIN finds only a foreign one (Yahoo's ISIN search
+ * returns the primary listing: `IWDA.L`, `TSLA`): its long and short name, each also without its
+ * punctuation — Yahoo finds Tesla's Xetra line by «Tesla Inc», not by «Tesla, Inc.».
+ */
+export function listingSearchNames(quote: YahooSearchQuote): string[] {
+  const names = new Set<string>();
+  for (const raw of [quote.longname, quote.shortname]) {
+    const name = raw?.trim();
+    if (!name) continue;
+    const bare = name.replace(/[.,]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (bare) names.add(bare);
+    names.add(name);
+  }
+  return [...names].slice(0, 3);
+}
+
+/** The Yahoo symbol of the rate turning `currency` into euro (`USDEUR=X`); null for euro itself. */
+export function fxSymbolToEur(currency: string | undefined): string | null {
+  if (!currency) return null;
+  const base = currency === 'GBp' || currency === 'GBX' ? 'GBP' : currency.toUpperCase();
+  return base === 'EUR' ? null : `${base}EUR=X`;
+}
+
+/** A price in euro: London's pence divided into pounds, then the rate applied. */
+export function priceInEur(price: number, currency: string | undefined, rateToEur: number): number {
+  const inUnits = currency === 'GBp' || currency === 'GBX' ? price / 100 : price;
+  return inUnits * rateToEur;
+}
+
+/**
+ * The euro listings that ARE the primary one: quoted in euro, within `tolerance` of the primary's
+ * price turned into euro. Found by name, a candidate can be another share class or another company;
+ * the price tells them apart (the same share on two markets differs by the hours, not by 5%).
+ * Best first, by market.
+ */
+export function verifiedEurListings(
+  primary: ListingQuote,
+  candidates: ListingQuote[],
+  rateToEur: number,
+  tolerance = 0.05
+): string[] {
+  if (!primary.price || !(primary.price > 0) || !(rateToEur > 0)) return [];
+  const reference = priceInEur(primary.price, primary.currency, rateToEur);
+  return candidates
+    .filter((c) => c.currency === 'EUR' && c.price && c.price > 0 && EUR_EXCHANGES.includes(c.exchange ?? ''))
+    .filter((c) => Math.abs(c.price! - reference) / reference <= tolerance)
+    .sort((a, b) => eurRank(a.exchange) - eurRank(b.exchange))
+    .map((c) => c.symbol);
+}
+
+/** The best of several euro listings, by market. */
+export function bestEurListing(listings: { symbol: string; exchange?: string }[]): string | null {
+  const sorted = [...listings].filter((l) => EUR_EXCHANGES.includes(l.exchange ?? '')).sort((a, b) => eurRank(a.exchange) - eurRank(b.exchange));
+  return sorted[0]?.symbol ?? null;
 }
 
 // ─── Cashflow: card spending, refunds, interest, bonuses ────────────────────────────────────────
@@ -445,12 +529,18 @@ export function planTrCashflow(rows: TrRow[], knownIds: Set<string> = new Set())
 
 /**
  * A Trade Republic holding as a new, empty instrument: the ledger rows then give it its quantity
- * and average cost. In euro, as Trade Republic trades it. With a euro Yahoo listing the evening job
- * prices it; without one (or for a right worth nothing) the price stays the one written here — the
- * last trade's, or zero.
+ * and average cost. In euro, as Trade Republic trades it. With Borsa Italiana's page the evening
+ * job prices it there (`priceSource`), at today's price from the start, the Yahoo symbol kept as
+ * ticker for the Esposizione; else with a euro Yahoo listing, by that ticker; with neither (or for
+ * a right worth nothing) the price stays the one written here — the last trade's, or zero.
  */
-export function trInstrumentFormData(instrument: TrInstrumentPlan, ticker: string | null) {
-  const priced = !!ticker && !instrument.zeroValue;
+export function trInstrumentFormData(
+  instrument: TrInstrumentPlan,
+  ticker: string | null,
+  borsaItaliana: { segment: BorsaItalianaSegment; price: number } | null = null
+) {
+  const onBorsaItaliana = !!borsaItaliana && !instrument.zeroValue;
+  const priced = onBorsaItaliana || (!!ticker && !instrument.zeroValue);
   return {
     ticker: ticker || instrument.isin,
     name: instrument.name,
@@ -461,9 +551,10 @@ export function trInstrumentFormData(instrument: TrInstrumentPlan, ticker: strin
     quantity: 0,
     averageCost: undefined,
     createdEmpty: true as const,
-    currentPrice: instrument.zeroValue ? 0 : instrument.lastPriceEur,
+    currentPrice: instrument.zeroValue ? 0 : onBorsaItaliana ? borsaItaliana!.price : instrument.lastPriceEur,
     isLiquid: !instrument.zeroValue,
     autoUpdatePrice: priced,
+    ...(onBorsaItaliana ? { priceSource: 'borsaItaliana' as const, borsaItalianaSegment: borsaItaliana!.segment } : {}),
     stampDutyExempt: false,
     isPrimaryResidence: false,
     allocationRole: 'tradable' as const,

@@ -1,6 +1,7 @@
 import type { PensionFundDetails } from './pension';
 import type { RealEstateCostDefault } from './realEstateOperation';
 import type { RiskFreeMode } from '@/lib/utils/riskFreeRate';
+import type { BorsaItalianaSegment } from '@/lib/utils/borsaItalianaListing';
 
 /** One asset moved by a scheduled effect (lib/utils/scheduledAssetEffects.ts). */
 export interface ScheduledAssetDelta {
@@ -314,6 +315,15 @@ export interface Asset {
   // independent of it.
   leverageRatio?: number;
   isin?: string; // ISIN code for dividend scraping (optional)
+  /**
+   * Where the evening job reads the price (2026-12-13): absent = Yahoo, by `ticker`;
+   * `'borsaItaliana'` = the instrument's page on borsaitaliana.it, by `isin` in
+   * `borsaItalianaSegment`, in euro (lib/services/borsaItalianaListingService.ts) — for a holding
+   * Yahoo quotes only in another currency or not at all. `ticker` then stays the Yahoo symbol the
+   * Esposizione reads, never the price's source. Written by the Trade Republic import.
+   */
+  priceSource?: 'borsaItaliana';
+  borsaItalianaSegment?: BorsaItalianaSegment;
   // The cash account this instrument's dividends and coupons credit (lib/utils/dividendAccount.ts).
   // Absent → the default in Impostazioni › Dividendi; neither → the income row moves no account.
   dividendCashAssetId?: string;
@@ -371,6 +381,8 @@ export interface AssetFormData {
   ownerShares?: AssetOwnerShare[]; // The quotas by person, in units or percent (see Asset); absent = none typed
   leverageRatio?: number; // For a leveraged/composite ETF: 2 = 2x, 3 = 3x, 1 or absent = no leverage.
   isin?: string; // ISIN code for dividend scraping (optional)
+  priceSource?: 'borsaItaliana'; // Where the evening job reads the price (see Asset)
+  borsaItalianaSegment?: BorsaItalianaSegment; // The Borsa Italiana page's segment (see Asset)
   // The cash account this instrument's dividends and coupons credit (lib/utils/dividendAccount.ts).
   // Absent → the default in Impostazioni › Dividendi; neither → the income row moves no account.
   dividendCashAssetId?: string;
