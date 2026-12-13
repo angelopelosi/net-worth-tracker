@@ -92,6 +92,46 @@ its securities, XTB, NAGA and any other broker without an API are entered by han
 - **Privacy.** IBANs are stored masked (`maskIban`); the Enable Banking session id and the account
   uids are opaque. Keys never reach Firestore.
 
+## Trade Republic: the export, not an API (2026-12-13)
+
+Trade Republic has no API for securities (its PSD2 access covers the cash account, read through
+Enable Banking). Since April 2026 its app exports the whole history as a CSV («Profilo → Estratti
+conto → Esportazione transazioni»); the panel «Trade Republic — importa l'export» on Collegamenti
+reads it in the browser and writes through the app's own services.
+
+- **Pure layer** `lib/utils/tradeRepublicImport.ts`: `parseTradeRepublicCsv` (refuses a file
+  without the export's columns), `planTrInvestments`, `planTrCashflow`, `eurListingCandidates`,
+  `trInstrumentFormData`, `trNote`/`trIdsInNotes`.
+- **Positions**: the rows of category TRADING, DELIVERY and CORPORATE_ACTION with shares, per
+  ISIN, replayed as the app counts (a buy adds `price × shares`, the fee kept out; a sale takes its
+  share of the cost out, its fee and the tax withheld carried; any other quantity change — a split,
+  an unpaired migration — an adjustment that keeps the cost). A migration is −x and +x on one day
+  inside Trade Republic: a matched pair is skipped. A holding born of a corporate action with no
+  cost (the CVR of a merger, asset class SYNTHETIC) is a buy at zero and stays a title worth zero,
+  never priced. Only the positions still held are imported; one sold out is counted and left (its
+  ISIN may live at another broker, and `isinContinuity` refuses a second instrument with it).
+- **Instruments**: new, empty, in EUR (Trade Republic trades in euro), priced by Yahoo through the
+  ticker of the ISIN's EURO listing (`/api/sync/trade-republic/tickers`, Xetra first, then Milano
+  and the other euro markets), editable in the preview. Without one the last trade's price stays as
+  a manual price. An ISIN already held by an instrument with no Trade Republic rows in its ledger
+  (another broker's) is skipped, named in the preview.
+- **Cashflow**: every card payment a spending row in the category of its merchant code
+  (`categoryForMcc`, «Altro» when unknown), a positive card row a refund («Rimborsi», income), the
+  interest net of its tax («Interessi»), saveback and stockperk («Bonus»). A card payment to a
+  broker, an exchange or a money service (MCC 6211, 6051, 6012, 4829, 6540…) is moved money, not
+  spending, and is counted apart; dividends belong to the Dividendi page; transfers are left out.
+  The rows go through the expense CSV import (`buildImportPlan` + `commitImportPlan`): one batch,
+  undone by the panel's «Annulla le righe del Cashflow». They move no account.
+- **Idempotent**: every row written carries «TR <transaction_id>» in its note; a later export
+  plans only the ids no note names (`trIdsInNotes` over the ledger and the expenses of the file's
+  dates).
+- **Writes** (`lib/services/tradeRepublicImportService.ts`): one ledger row at a time through the
+  ledger API, so the server's replay checks each; a refused row stops that instrument (a later row
+  would replay on a wrong history), never the others.
+- The rules of «solo API» (WORKFLOW rule 11) hold for the bank and broker sync; this import reads
+  the broker's own file, and its prices come from Yahoo like any instrument without an API (the
+  owner's decision of 2026-12-09).
+
 ## Schedule
 
 `/api/cron/sync-accounts` runs at 17:00 UTC (Hobby: anywhere inside the hour), an hour before
@@ -111,7 +151,8 @@ counts as unattended — past four a day the bank answers `HUB046`.
 - `lib/server/sync/brokers.ts` — Trading 212 (positions, cash, invested total; the catalogue's types) and eToro reads.
 - `lib/server/sync/syncRunner.ts` — the pass; `__tests__/syncRunner.test.ts`.
 - `lib/server/sync/syncStore.ts`, `syncAuth.ts` — the documents and the gate.
-- `app/api/sync/{state,banks,bank/start,bank/callback,bank/session,bindings,run,trading212/instruments}`, `app/api/cron/sync-accounts`.
+- `app/api/sync/{state,banks,bank/start,bank/callback,bank/session,bindings,run,trading212/instruments,trade-republic/tickers}`, `app/api/cron/sync-accounts`.
+- `lib/utils/tradeRepublicImport.ts`, `lib/services/tradeRepublicImportService.ts`, `components/sync/TradeRepublicImport.tsx` — the Trade Republic export.
 - `app/dashboard/collegamenti/page.tsx`, `components/sync/CollegamentiView.tsx`.
 - Navigation: `collegamentiNavItem` in the account menus and the tablet rail, NOT in `secondaryHrefs`
   (held equal to the perf benchmark and the first-screen census, which this page does not join).

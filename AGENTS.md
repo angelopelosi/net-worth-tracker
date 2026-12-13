@@ -526,7 +526,8 @@ file used to carry.
 - A holding moves through an `adjustment` in the ledger (`createAssetTransaction`), never by editing `quantity`; a balance is written absolute on a `cash` asset.
 - One owner per deployment (`SYNC_OWNER_UID`); keys are server secrets only; IBANs stored masked.
 - Only the APIs (WORKFLOW rule 11): no price feed, no outside exchange rate — eToro converts at eToro's own EUR/USD; a non-euro cash account is refused, a broker price is written only where `autoUpdatePrice === false`.
-- Il resto — the balance preference, the currency rules (`GBp`), Trading 212's `walletImpact`, the PSU headers, «Crea e abbina tutti», consent renewal, the schedule, the blind spots — in `doc/guide/collegamenti.md`.
+- Trade Republic has no securities API: its CSV export is imported (`lib/utils/tradeRepublicImport.ts`), every row it writes noted «TR <id>» so a later export adds only what is new.
+- Il resto — the balance preference, the currency rules (`GBp`), Trading 212's `walletImpact`, the PSU headers, «Crea e abbina tutti», the Trade Republic export, consent renewal, the schedule, the blind spots — in `doc/guide/collegamenti.md`.
 
 ### Previdenza · Fondo Pensione → `doc/guide/previdenza.md`
 - `pensionFund` is an `AssetType`, never an `AssetClass`, never a ledger type; its value is statement-driven, held in `quantity` at price 1 (`assertFundValueLivesInQuantity`).

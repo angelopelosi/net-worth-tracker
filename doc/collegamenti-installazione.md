@@ -110,6 +110,22 @@ Su Vercel: `ETORO_API_KEY`, `ETORO_USER_KEY`.
    deve coincidere con il valore investito che dichiara Trading 212.
 5. Quello che non ha API (Trade Republic titoli, XTB, NAGA, Investing.one) lo inserisci a mano in Patrimonio.
 
+## 8. Trade Republic (titoli e spese della carta)
+
+Trade Republic non ha un'API per i titoli: la liquidità arriva da Enable Banking, il resto dal file che
+esporti tu.
+
+1. Nell'app Trade Republic: **Profilo → Estratti conto → Esportazione transazioni**, scegli **tutte le
+   transazioni** e salva il file CSV.
+2. Sul sito, **Collegamenti → «Trade Republic — importa l'export»** → scegli il file.
+3. Controlla l'anteprima: i titoli che possiedi con quote e investito, il ticker di Yahoo da cui arriverà il
+   prezzo (quotazione in euro; puoi correggerlo o lasciarlo vuoto per un prezzo a mano), le righe del
+   Cashflow per categoria e cosa resta fuori (ricariche verso broker, dividendi, bonifici).
+4. **Importa → Conferma.** Con molte operazioni ci vuole qualche minuto: tieni aperta la pagina.
+5. Quando compri o spendi ancora, rifai l'export e ricaricalo: entrano solo le operazioni nuove.
+
+Le righe del Cashflow si tolgono in un colpo con «Annulla le righe del Cashflow», subito dopo l'import.
+
 ## Come si comporta
 
 - Scrive solo sugli asset abbinati. Se una lettura fallisce non cambia niente: una posizione non viene mai

@@ -42,6 +42,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { SearchableCombobox } from '@/components/ui/searchable-combobox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Asset, AssetFormData } from '@/types/assets';
+import { TradeRepublicImport } from '@/components/sync/TradeRepublicImport';
 import type { ExternalItem, SyncProvider, SyncResultStatus, SyncRunReport, SyncStateResponse, SyncSourceKind } from '@/types/sync';
 
 const NO_ASSET = '__none__';
@@ -388,6 +389,8 @@ export function CollegamentiView() {
           Le chiavi stanno solo nelle variabili del server (Vercel), mai qui. Crea le chiavi dei broker in sola lettura.
         </p>
       </Tile>
+
+      {ownerId && <TradeRepublicImport ownerId={ownerId} assets={assets} />}
     </div>
   );
 }
